@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dynmfm-vi"
+version = "0.1.0"
+description = "Coordinate-ascent and stochastic variational inference for Dynamic Mixtures of Finite Mixtures"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "scikit-learn",
+    "pandas",
+    "matplotlib",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+dynmfm_vi = ["samplers/r_scripts/*.R"]
