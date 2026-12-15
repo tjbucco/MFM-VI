@@ -14,13 +14,16 @@ from dynmfm_vi.samplers.r_bridge import _safe_float, pmf_quantiles
 from .datasets import PI_STERN
 
 __all__ = [
+    "ELBO_TRACE_EXCLUDED_METHODS",
     "_safe_float",
+    "aggregate_elbo_traces",
     "align_labels",
     "assign_observations",
     "extract_active_categorical_profiles",
     "extract_baseline_cavi_params",
     "extract_cavi_baseline_dict",
     "extract_cavi_params",
+    "extract_elbo_history",
     "kplus",
     "match_and_score_params",
     "match_profiles_to_stern",
@@ -30,6 +33,8 @@ __all__ = [
     "total_variation",
     "write_dat_and_csv",
 ]
+
+ELBO_TRACE_EXCLUDED_METHODS = frozenset({"FMELBO", "TS"})
 
 
 def total_variation(p: np.ndarray, q: np.ndarray) -> float:
@@ -316,3 +321,116 @@ def stratified_indices(y_int: np.ndarray, n_total: int, seed: int = 0) -> np.nda
     idx = np.concatenate(idx_list)
     rng.shuffle(idx)
     return idx
+
+
+def extract_elbo_history(model: Any) -> list[list[float]]:
+    """Return deduplicated ``[[iter, elbo, elapsed_s], ...]`` from ``model.elbo_history``."""
+    hist = getattr(model, "elbo_history", None) or []
+    by_iter: Dict[int, list[float]] = {}
+    for idx_h, entry in enumerate(hist):
+        if isinstance(entry, (tuple, list)):
+            if len(entry) >= 3:
+                it, L, t = entry[0], entry[1], entry[2]
+            elif len(entry) == 2:
+                it, L, t = entry[0], entry[1], 0.0
+            else:
+                continue
+        elif isinstance(entry, dict):
+            it = entry.get("iter", idx_h + 1)
+            L = entry.get("elbo", float("nan"))
+            t = entry.get("elapsed_s", 0.0)
+        else:
+            it, L, t = idx_h + 1, entry, 0.0
+        L_f = float(L)
+        if not np.isfinite(L_f):
+            continue
+        t_f = float(t) if (t is not None and np.isfinite(float(t))) else 0.0
+        by_iter[int(it)] = [int(it), L_f, t_f]
+    return [by_iter[k] for k in sorted(by_iter)]
+
+
+def aggregate_elbo_traces(
+    histories: list[dict[str, list]],
+    method_keys: list[str] | None = None,
+) -> pd.DataFrame:
+    """Aggregate per-trial ELBO histories into mean/sd columns aligned by iteration.
+
+    Excludes FM-ELBO and TS. Within each method's observed iteration span
+    ``[min_iter, max_iter]``, early-converged trials carry forward their final
+    converged ELBO so the trial sample size remains constant until ``max_iter``.
+    """
+    if not histories:
+        return pd.DataFrame()
+    present = []
+    seen = set()
+    for h in histories:
+        if not h:
+            continue
+        for k, v in h.items():
+            if k in ELBO_TRACE_EXCLUDED_METHODS or not v or k in seen:
+                continue
+            seen.add(k)
+            present.append(k)
+    if method_keys is not None:
+        methods = [k for k in method_keys if k not in ELBO_TRACE_EXCLUDED_METHODS and k in seen]
+        for k in present:
+            if k not in methods:
+                methods.append(k)
+    else:
+        methods = present
+    if not methods:
+        return pd.DataFrame()
+
+    parsed: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
+    all_iters_set: set[int] = set()
+    for m in methods:
+        traces_m: list[tuple[np.ndarray, np.ndarray]] = []
+        for h in histories:
+            raw = h.get(m) if h else None
+            if not raw:
+                continue
+            pts: list[tuple[int, float]] = []
+            for entry in raw:
+                if isinstance(entry, dict):
+                    it_v = int(entry["iter"])
+                    L_v = float(entry["elbo"])
+                else:
+                    it_v = int(entry[0])
+                    L_v = float(entry[1])
+                if np.isfinite(L_v):
+                    pts.append((it_v, L_v))
+            if not pts:
+                continue
+            pts.sort(key=lambda p: p[0])
+            its = np.asarray([p[0] for p in pts], dtype=int)
+            els = np.asarray([p[1] for p in pts], dtype=float)
+            traces_m.append((its, els))
+            all_iters_set.update(its.tolist())
+        if traces_m:
+            parsed[m] = traces_m
+
+    if not all_iters_set or not parsed:
+        return pd.DataFrame()
+
+    all_iters = np.asarray(sorted(all_iters_set), dtype=int)
+    cols: dict[str, Any] = {"iter": all_iters}
+    for m, traces_m in parsed.items():
+        min_it = min(int(its[0]) for its, _ in traces_m)
+        max_it = max(int(its[-1]) for its, _ in traces_m)
+        mat = np.full((len(traces_m), len(all_iters)), np.nan, dtype=float)
+        for r_idx, (its, els) in enumerate(traces_m):
+            for j, it_val in enumerate(all_iters):
+                if it_val < min_it or it_val > max_it or it_val < its[0]:
+                    continue
+                pos = int(np.searchsorted(its, it_val, side="right")) - 1
+                if pos >= 0:
+                    mat[r_idx, j] = els[pos]
+        mean_col = np.full(len(all_iters), np.nan, dtype=float)
+        sd_col = np.full(len(all_iters), np.nan, dtype=float)
+        valid_cols = np.any(np.isfinite(mat), axis=0)
+        if np.any(valid_cols):
+            mean_col[valid_cols] = np.nanmean(mat[:, valid_cols], axis=0)
+            sd_col[valid_cols] = np.nanstd(mat[:, valid_cols], axis=0)
+        cols[f"{m}_elbo"] = mean_col
+        cols[f"{m}_elbo_sd"] = sd_col
+    return pd.DataFrame(cols)

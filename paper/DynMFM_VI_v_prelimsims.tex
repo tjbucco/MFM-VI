@@ -1299,199 +1299,30 @@ In particular, for $p$-dimensional Gaussian components, $d = p + p(p+1)/2$ and $
 An implementation in Python is available at \url{https://github.com/tjbucco/MFM-VI}.
 
 %=====================================================================
-\section{Stochastic Variational Inference for the Dynamic MFM}
-\label{sec:svi}
-
-Each iteration of the CAVI algorithm (Algorithm~\ref{alg:cavi} in Appendix~\ref{app:algorithms}) requires a full pass over all $N$ observations to evaluate the responsibilities \eqref{eq:resp_1} and the data-dependent sums in \eqref{eq:etaupdate}, \eqref{eq:weightedstats}, and \eqref{eq:Kupdate}. Because this incurs a computational complexity of $\mathcal{O}(N T^2 + N T d + T C_B)$ per iteration, CAVI does not scale well to large datasets. To overcome this issue, we develop a \emph{stochastic VI} (SVI) algorithm \citep{hoffman2013stochastic} that combines natural gradient ascent on the surrogate ELBO $\tilde{\mathcal{L}}(q; \bar{\alpha}_\eta)$ with stochastic optimization over mini-batches of size $B \ll N$, reducing the per-iteration complexity to $\mathcal{O}(B T^2 + B T d + T C_B)$.
-
-% The structured mean-field variational family \eqref{eq:family}, in which $q(\bm{\eta}^{(K)} \midd K)$ and $q(S_n \midd \kappa)$ are conditioned on $K$ while $q(\alpha_\eta)$ and $q(\bm{\theta}_k)$ are shared across all values of $K$, fits naturally into the structured SVI framework of \citet{Hoffman2015}. The $K$-conditional factors are maintained separately for each candidate $\kappa = 1, \ldots, T$, whereas the shared factors aggregate contributions across candidates via the weighted responsibilities \eqref{eq:weightedstats}, just as in the CAVI updates of Sections~\ref{sec:conjugate} and~\ref{sec:alphaK}.
-The allocations $\bm{S}_{1:N}$ are conditionally independent \emph{local} variables given the \emph{global} variables $(K, \alpha_\eta, \bm{\theta}_{1:T}, \bm{\eta}^{(1:T)})$. Thus, our structured family fits directly into structured SVI \citep{hoffman2013stochastic, Hoffman2015}. %, reducing per-iteration complexity to $\mathcal{O}(B T^2 + B T d + T C_B)$ for mini-batches of size $B \ll N$.
-
-% \subsection{Global--Local Decomposition and Natural Gradients}
-% \label{sec:svi_decomp}
-
-% Under the structured mean-field variational family \eqref{eq:family}, the allocations $\bm{S}_{1:N} = (S_1, \ldots, S_N)$ are \emph{local} latent variables: each factor $q(S_n \midd \kappa)$ depends on observation $\bm{y}_n$ and the current global parameters, but is conditionally independent of all other observations. All remaining latent variables---$K$, $\alpha_\eta\ist$, $\bm{\theta}_{1:T}$, and $\bm{\eta}^{(\kappa)}$ for $\kappa = 1, \ldots, T$---are \emph{global}, as their variational factors are shared across observations.
-
-% Every CAVI update for a data-dependent global factor decomposes into a data-free prior contribution and a sum over all $N$ observations:
-% \begin{itemize}[leftmargin=*]
-% \item the weight update \eqref{eq:etaupdate} depends on the soft counts $N^{(\kappa)}_k = \sum_{n=1}^{N} r^{(\kappa)}_{n,k}\ist$;
-% \item the atom update \eqref{eq:atomupdate} depends on the weighted sufficient statistics $\bm{t}'_k = \sum_{n=1}^{N} w_{n,k}\, \bm{t}(\bm{y}_n)$ and effective counts $N'_k = \sum_{n=1}^{N} w_{n,k}\ist$;
-% \item the component-count update \eqref{eq:Kupdate} depends on the log-normalizer sums $L_\kappa \triangleq \sum_{n=1}^{N} \ell^{(\kappa)}_n$, with $\ell^{(\kappa)}_n \triangleq \log \sum_{k=1}^{\kappa} \exp\rmv\big(\rho^{(\kappa)}_{n,k}\big)$.
-% \end{itemize}
-% By contrast, the concentration update \eqref{eq:ahat}--\eqref{eq:bhat} for $q(\alpha_\eta)$ involves no sum over the observations; it depends on the data only indirectly through the global parameters $\pi_\kappa$ and $\hat{\alpha}_{k}^{(\kappa)}$.
-
-% Rather than maximizing $\tilde{\mathcal{L}}(q; \bar{\alpha}_\eta)$ by coordinate ascent or standard Euclidean gradient ascent, SVI updates the global factors in the direction of the \emph{natural gradient}, which is the Euclidean gradient premultiplied by the inverse Fisher information matrix of the variational family \citep{hoffman2013stochastic}. At iteration $i$, an unbiased ``noisy'' natural gradient is obtained by computing \emph{preliminary} global parameters from a randomly drawn mini-batch $\mathcal{B}^{[i]} \subset \{1, \ldots, N\}$ of size $B \triangleq |\mathcal{B}^{[i]}|$---rescaled by $N/B$, as if $\mathcal{B}^{[i]}$ had been observed $N/B$ times---and subtracting the previous global parameters from iteration $i-1$.
-
-% \subsection{Stochastic Updates}
-% \label{sec:svi_updates}
-
-% At iteration $i$, we draw a mini-batch $\mathcal{B}^{[i]} \subset \{1, \ldots, N\}$ of size $B$ uniformly at random and execute the following steps.
-
-% \paragraph{Local step and noisy statistics.}
-% Instead of updating all $N$ local factors $q(S_1 \midd \kappa), \ldots, q(S_N \midd \kappa)$, we evaluate $\rho^{(\kappa)[i]}_{n,k}$ and $r^{(\kappa)[i]}_{n,k}$ according to \eqref{eq:resp} and \eqref{eq:resp_1}, along with $\ell^{(\kappa)[i]}_n = \log \sum_{k=1}^{\kappa} \exp\rmv\big(\rho^{(\kappa)[i]}_{n,k}\big)$, only for $n \in \mathcal{B}^{[i]}$ and $1 \le k \le \kappa \le T$ using the global parameters from iteration $i-1$. Replacing the full-data sums with their rescaled mini-batch averages gives the noisy statistics
-% \begin{align}
-% &\tilde{N}^{(\kappa)[i]}_k
-% = \frac{N}{B} \sum_{n \in \mathcal{B}^{[i]}} r^{(\kappa)[i]}_{n,k}\ist,
-% \quad
-% \tilde{\bm{t}}'^{\,[i]}_k
-% = \frac{N}{B} \sum_{n \in \mathcal{B}^{[i]}} \tilde{w}^{[i]}_{n,k}\,
-% \bm{t}(\bm{y}_n)\ist,
-% \nn \\ &\tilde{N}'^{\,[i]}_k
-% = \frac{N}{B} \sum_{n \in \mathcal{B}^{[i]}} \tilde{w}^{[i]}_{n,k}\ist,
-% \quad
-% \tilde{L}^{[i]}_\kappa
-% = \frac{N}{B} \sum_{n \in \mathcal{B}^{[i]}} \ell^{(\kappa)[i]}_n,
-% \label{eq:svi_noisy_stats}
-% \end{align}
-% with $\tilde{w}^{[i]}_{n,k} \triangleq \sum_{\kappa=k}^{T} \pi^{[i-1]}_\kappa\, r^{(\kappa)[i]}_{n,k}$. Because $\mathcal{B}^{[i]}$ is drawn uniformly at random, the quantities in \eqref{eq:svi_noisy_stats} are unbiased estimators of $N^{(\kappa)}_k$, $\bm{t}'_k$, $N'_k$, and $L_\kappa$, respectively.
-
-% \paragraph{Global natural gradient updates.}
-% Inserting the noisy statistics \eqref{eq:svi_noisy_stats} into the CAVI update relations \eqref{eq:etaupdate} and \eqref{eq:atomupdate} yields the preliminary variational parameters
-% \begin{align}
-% \tilde{\alpha}^{(\kappa)[i]}_{k}
-% &= \frac{\alpha^{[i-1]}_\eta}{\kappa} + \tilde{N}^{(\kappa)[i]}_k,
-% \label{eq:svi_alpha_prelim}\\[.5mm]
-% \end{align}
-% for $k = 1, \ldots, \kappa; \;\, \kappa = 1, \ldots, T,$ and 
-% \begin{align}
-% \tilde{\bm{\tau}}^{[i]}_{k,1}
-% &= \bm{\gamma}_1 + \tilde{\bm{t}}'^{\,[i]}_k,
-% \qquad
-% \tilde{\tau}^{[i]}_{k,2}
-% = \gamma_2 + \tilde{N}'^{\,[i]}_k,
-% \label{eq:svi_tau_prelim}
-% \end{align}
-% for $k = 1, \ldots, T.$
-% Similarly, for the categorical factor $q(K)$, a preliminary natural parameter (unnormalized log-probability) $\tilde{\phi}^{[i]}_\kappa$ is obtained by evaluating the right-hand side of \eqref{eq:Kupdate} at the previous parameters $a^{[i-1]}_\eta$, $b^{[i-1]}_\eta$, $\alpha^{[i-1]}_\eta$, and $\alpha^{(\kappa) [i-1]}_{k}$, with $\sum_{n=1}^{N} \log \sum_{k=1}^{\kappa} \exp\rmv\big(\rho^{(\kappa)}_{n,k}\big)$ replaced by $\tilde{L}^{[i]}_\kappa$. Adding the noisy natural gradient (i.e., the difference between the preliminary and previous parameters), multiplied by a positive step size $\epsilon_i \in (0, 1]$, to the previous parameters yields the convex-combination updates \citep{hoffman2013stochastic}
-% \begin{align}
-% &\alpha^{(\kappa) [i]}_{k}
-% \eq (1 \!-\! \epsilon_i)\, \alpha^{(\kappa) [i-1]}_{k}
-% + \epsilon_i\, \tilde{\alpha}^{(\kappa) [i]}_{k}\ist,
-% \label{eq:svi_eta_update}\\[.5mm]
-% &\bm{\tau}^{[i]}_{k,1}
-% \eq (1 \!-\! \epsilon_i)\, \bm{\tau}^{[i-1]}_{k,1}
-% + \epsilon_i\, \tilde{\bm{\tau}}^{[i]}_{k,1}\ist,
-% \label{eq:svi_theta_update1}\\[.5mm]
-% &\tau^{[i]}_{k,2}
-% \eq (1 \!-\! \epsilon_i)\, \tau^{[i-1]}_{k,2}
-% + \epsilon_i\, \tilde{\tau}^{[i]}_{k,2}\ist,
-% \label{eq:svi_theta_update2}\\[.5mm]
-% &\phi^{[i]}_\kappa
-% \eq (1 \!-\! \epsilon_i)\, \phi^{[i-1]}_\kappa
-% + \epsilon_i\, \tilde{\phi}^{[i]}_\kappa\ist,
-% \\[.5mm]
-% &\pi^{[i]}_\kappa
-% \eq \frac{\exp\rmv\big(\phi^{[i]}_\kappa\big)}
-% {\sum_{\kappa'=1}^{T} \exp\rmv\big(\phi^{[i]}_{\kappa'}\big)}.
-% \label{eq:svi_K_update}
-% \end{align}
-% Thus, although SVI follows a natural gradient ascent approach rather than coordinate ascent, it directly reuses the CAVI update expressions. %For a Gaussian mixture model with normal-Wishart conjugate priors, applying \eqref{eq:svi_theta_update1}, \eqref{eq:svi_theta_update2} to the canonical natural parameters yields analogous convex-combination updates from which the normal-Wishart variational parameters are directly recovered.
-
-% \paragraph{Concentration parameter update.}
-% Because the update \eqref{eq:ahat}--\eqref{eq:bhat} of $q(\alpha_\eta)$ does not involve the observations directly, its parameters are updated deterministically from the newly obtained $\pi^{[i]}_\kappa$ and $\alpha^{(\kappa) [i]}_{k}$:
-% \begin{align}
-% a^{[i]}_\eta &= a_0 + \sum_{\kappa=1}^{T}
-% \kappa\, \pi^{[i]}_\kappa \rmv-\rmv 1,
-% \label{eq:svi_a_update}\\[-1mm]
-% b^{[i]}_\eta &= b_0 - \sum_{\kappa=1}^{T}
-% \pi^{[i]}_\kappa \ist \Bigg[ \psi\big(\alpha^{[i-1]}_\eta \rmv+\rmv 1\big)
-% - \psi\Big(\frac{\alpha^{[i-1]}_\eta}{\kappa} \rmv+\rmv 1\Big)
-% \nn \\ & \quad + \frac{1}{\kappa} \sum_{k=1}^{\kappa}
-% \big(\psi(\alpha^{(\kappa) [i]}_{k}) \rmv-\rmv
-% \psi(\alpha^{(\kappa) [i]}_{0})\big) \Bigg],
-% \label{eq:svi_b_update}
-% \end{align}
-% with $\alpha^{(\kappa) [i]}_{0} = \sum_{j=1}^{\kappa} \alpha^{(\kappa) [i]}_{j}$, followed by updating the linearization point $\bar{\alpha}^{[i]}_\eta = a^{[i]}_\eta / b^{[i]}_\eta$. Importantly, the positivity guarantee $b^{[i]}_\eta \ge b_0 > 0$ established in Section~\ref{sec:alphaK} and Appendix~\ref{app:positivity} carries over to SVI: the bounds \eqref{eq:app_twosided} and \eqref{eq:app_jensen_bound} require only $\alpha^{[i-1]}_\eta > 0$ and $\alpha^{(\kappa) [i]}_{k} > 0$, which is preserved by the convex combination \eqref{eq:svi_eta_update} whenever $\alpha^{(\kappa) [0]}_{k} > 0$.
-
-% \subsection{Algorithm and Complexity}
-% \label{sec:svi_algorithm}
-
-% \begin{algorithm}[tb]
-%   \caption{SVI algorithm for the dynamic MFM with exponential-family components and conjugate priors, as defined by \eqref{eq:base_pdf_comp}--\eqref{eq:conjprior}}
-%   \label{alg:svi}
-%   \small
-%   \begin{algorithmic}
-%     \STATE {\bfseries Input:} observations $\bm{y}_{1:N}$; held-out observations $\bm{y}_{1:N_{\text{ho}}}^{\text{ho}}$
-%     \STATE {\bfseries Requires:} truncation level $T$; prior pmf $p(K)$; hyperparameters $a_0$, $b_0$, $\bm{\gamma}_1$, and $\gamma_2$; functions $\nabla_{\bm{\gamma}_1} B$ and $\frac{\partial}{\partial \gamma_2} \ist B$; termination threshold $\epsilon$; mini-batch size $B$; step-size parameters $\tau_0 \ge 0$ and $\kappa_0 \in (0.5, 1]$ 
-%     \STATE {\bfseries Output:} variational parameters $\hat{\pi}_\kappa$ for $\kappa = 1, \ldots, T$; $\hat{a}_\eta$ and $\hat{b}_\eta$; $\hat{\alpha}_{k}^{(\kappa)}$ for $1 \le k \le \kappa \le T$; and $\hat{\bm{\tau}}_{k,1}$ and $\hat{\tau}_{k,2}$ for $k = 1, \ldots, T$, parameterizing the global variational pmfs/pdfs $q(K)$, $q(\alpha_\eta)$, $q(\bm{\eta}^{(\kappa)} \midd \kappa)$, and $q(\bm{\theta}_k)$
-%     \STATE {\bfseries Initialize:} variational parameters $\pi_\kappa^{[0]}$, $a_\eta^{[0]}$, $b_\eta^{[0]}$, $\alpha_{k}^{(\kappa) [0]}$, $\bm{\tau}_{k,1}^{[0]}$, and $\tau_{k,2}^{[0]}$; set $\bar{\alpha}_\eta^{[0]} \rmv= a_\eta^{[0]}/b_\eta^{[0]}$ and $\phi_\kappa^{[0]} = \log \pi_\kappa^{[0]}$ for $\kappa = 1, \ldots, T$; calculate $\bm{t}(\bm{y}_n^{\text{ho}})$ for $n = 1, \ldots, N_{\text{ho}}$, held-out responsibilities $r_{n,k}^{\text{ho}\,(\kappa)[0]}$ according to \eqref{eq:resp_1} and \eqref{eq:resp}, and the held-out surrogate ELBO $\tilde{\mathcal{L}}_{\text{ho}}^{[0]}$ according to \eqref{eq:elbo}--\eqref{eq:atomKL} with $\mathcal{F}_\kappa$ replaced by $\tilde{\mathcal{F}}_\kappa$ in \eqref{eq:Ftilde} evaluated on $\bm{y}_{1:N_{\text{ho}}}^{\text{ho}}$; set $\tilde{\mathcal{L}}_{\text{ho}}^{[-1]} = -\infty$ and $i = 0$
-%     \WHILE{$\big|\tilde{\mathcal{L}}_{\text{ho}}^{[i]} - \tilde{\mathcal{L}}_{\text{ho}}^{[i-1]}\big| \geq \epsilon$}
-%       \STATE $i = i + 1$
-%       \STATE set $\epsilon_i = (\tau_0 + i)^{-\kappa_0}$ and draw a mini-batch $\mathcal{B}^{[i]} \subset \{1, \ldots, N\}$ with $|\mathcal{B}^{[i]}| = B$ uniformly at random
-%       \STATE calculate $\bm{t}(\bm{y}_n)$ for $n \in \mathcal{B}^{[i]}$, and calculate $\mathbb{E}_q[\bm{\theta}_k]$ and $\mathbb{E}_q[A(\bm{\theta}_k)]$ evaluated at $\big(\bm{\tau}_{k,1}^{[i-1]}, \tau_{k,2}^{[i-1]}\big)$ for $k = 1, \ldots, T$ according to \eqref{eq:Bderivs}
-%       \FOR{$\kappa = 1, \ldots, T$}
-%         \FOR{$n \in \mathcal{B}^{[i]}$}
-%           \STATE calculate $\rho_{n,k}^{(\kappa)[i]}$ for $k = 1, \ldots, \kappa$ according to \eqref{eq:resp} using $\alpha_{k}^{(\kappa) [i-1]}$
-%           \STATE calculate $\ell_{n}^{(\kappa)[i]} \rmv= \log \sum_{k=1}^{\kappa} \exp\rmv\big(\rho_{n,k}^{(\kappa)[i]}\big)$ and $r_{n,k}^{(\kappa)[i]} \rmv= \exp\rmv\big(\rho_{n,k}^{(\kappa)[i]} \!-\rmv \ell_{n}^{(\kappa)[i]}\big)$ for $k = 1, \ldots, \kappa$
-%         \ENDFOR
-%       \ENDFOR
-%       \FOR{$k = 1, \ldots, T$}
-%         \STATE calculate $\tilde{w}_{n,k}^{[i]} = \sum_{\kappa=k}^{T} \pi_\kappa^{[i-1]}\, r_{n,k}^{(\kappa)[i]}$ for $n \in \mathcal{B}^{[i]}$
-%         \STATE calculate $\tilde{\bm{t}}'^{\,[i]}_k = \frac{N}{B} \sum_{n \in \mathcal{B}^{[i]}} \tilde{w}_{n,k}^{[i]}\, \bm{t}(\bm{y}_n)$ and $\tilde{N}'^{\,[i]}_k = \frac{N}{B} \sum_{n \in \mathcal{B}^{[i]}} \tilde{w}_{n,k}^{[i]}$
-%         \STATE calculate $\bm{\tau}_{k,1}^{[i]} = (1 \!-\! \epsilon_i)\, \bm{\tau}_{k,1}^{[i-1]} + \epsilon_i\, \big(\bm{\gamma}_1 + \tilde{\bm{t}}'^{\,[i]}_k\big)$ and $\tau_{k,2}^{[i]} = (1 \!-\! \epsilon_i)\, \tau_{k,2}^{[i-1]} + \epsilon_i\, \big(\gamma_2 + \tilde{N}'^{\,[i]}_k\big)$
-%       \ENDFOR
-%       \FOR{$\kappa = 1, \ldots, T$}
-%         \STATE calculate $\tilde{N}_k^{(\kappa)[i]} = \frac{N}{B} \sum_{n \in \mathcal{B}^{[i]}} r_{n,k}^{(\kappa)[i]}$ and $\alpha_{k}^{(\kappa) [i]} = (1 \!-\! \epsilon_i)\, \alpha_{k}^{(\kappa) [i-1]} + \epsilon_i\, \big(\bar{\alpha}_\eta^{[i-1]}/\kappa + \tilde{N}_k^{(\kappa)[i]}\big)$ for $k = 1, \ldots, \kappa$
-%         \STATE calculate $\tilde{L}_\kappa^{[i]} = \frac{N}{B} \sum_{n \in \mathcal{B}^{[i]}} \ell_n^{(\kappa)[i]}$, and calculate $\tilde{\phi}_\kappa^{[i]}$ by evaluating the right-hand side of \eqref{eq:Kupdate} at $a_\eta^{[i-1]}$, $b_\eta^{[i-1]}$, $\bar{\alpha}_\eta^{[i-1]}$, and $\alpha_{k}^{(\kappa) [i-1]}$ with $\sum_{n=1}^{N} \log \sum_{k=1}^{\kappa} \exp\rmv\big(\rho^{(\kappa)}_{n,k}\big)$ replaced by $\tilde{L}_\kappa^{[i]}$
-%         \STATE calculate $\phi_\kappa^{[i]} = (1 \!-\! \epsilon_i)\, \phi_\kappa^{[i-1]} + \epsilon_i\, \tilde{\phi}_\kappa^{[i]}$
-%       \ENDFOR
-%       \STATE calculate $\pi_\kappa^{[i]} = \exp\rmv\big(\phi_\kappa^{[i]}\big) \big/ \sum_{\kappa'=1}^{T} \exp\rmv\big(\phi_{\kappa'}^{[i]}\big)$ for $\kappa = 1, \ldots, T$
-%       \STATE calculate $a_\eta^{[i]}$ and $b_\eta^{[i]}$ according to \eqref{eq:svi_a_update} and \eqref{eq:svi_b_update}; set $\bar{\alpha}_\eta^{[i]} = a_\eta^{[i]}/b_\eta^{[i]}$
-%       \STATE calculate held-out responsibilities $r_{n,k}^{\text{ho}\,(\kappa)[i]}$ for $n = 1, \ldots, N_{\text{ho}}$ and $1 \le k \le \kappa \le T$ according to \eqref{eq:resp_1} and \eqref{eq:resp} using the updated global parameters, and calculate $\tilde{\mathcal{L}}_{\text{ho}}^{[i]} \triangleq \tilde{\mathcal{L}}_{\text{ho}}\big(q^{[i]}; \bar{\alpha}_\eta^{[i]}\big)$ on $\bm{y}_{1:N_{\text{ho}}}^{\text{ho}}$ according to \eqref{eq:elbo} and \eqref{eq:atomKL} with $\mathcal{F}_\kappa$ replaced by $\tilde{\mathcal{F}}_\kappa$ as given by \eqref{eq:Ftilde}
-%     \ENDWHILE
-%     \STATE set $\hat{\pi}_\kappa \!=\rmv \pi_\kappa^{[I]}$, $\hat{a}_\eta \!=\rmv a_\eta^{[I]}$, $\hat{b}_\eta \!=\rmv b_\eta^{[I]}$, $\hat{\alpha}_{k}^{(\kappa)} \!=\rmv \alpha_{k}^{(\kappa) [I]}$, $\hat{\bm{\tau}}_{k,1} \!=\rmv \bm{\tau}_{k,1}^{[I]}$, and $\hat{\tau}_{k,2} \rmv=\rmv \tau_{k,2}^{[I]}$, where $I$ is the index of the final iteration
-%   \end{algorithmic}
-% \end{algorithm}
-
-% The complete SVI procedure is summarized in Algorithm~\ref{alg:svi}. For the step size $\epsilon_i$, we use the polynomial decay schedule $\epsilon_i = (\tau_0 + i)^{-\kappa_0}$ with delay $\tau_0 \ge 0$ and forgetting rate $\kappa_0 \in (0.5, 1]$ \citep{hoffman2013stochastic}. Larger mini-batch sizes $B$ reduce the variance of the noisy natural gradient at the cost of more computation time per iteration. Unlike Algorithm~\ref{alg:cavi}, Algorithm~\ref{alg:svi} does not produce a monotonically nondecreasing sequence of surrogate ELBO values due to mini-batch noise, and evaluating $\tilde{\mathcal{L}}$ on the full dataset $\bm{y}_{1:N}$ at every iteration would reintroduce an $\mathcal{O}(N)$ cost. Instead, convergence is monitored on a held-out dataset $\bm{y}_{1:N_{\text{ho}}}^{\text{ho}} \triangleq (\bm{y}_1^{\text{ho}}, \ldots, \bm{y}_{N_{\text{ho}}}^{\text{ho}})$ of size $N_{\text{ho}} \ll N$ by computing the held-out responsibilities $r_{n,k}^{\text{ho}\,(\kappa)[i]}$ via \eqref{eq:resp} and \eqref{eq:resp_1} and evaluating the corresponding held-out surrogate ELBO $\tilde{\mathcal{L}}_{\text{ho}}^{[i]} \triangleq \tilde{\mathcal{L}}_{\text{ho}}\big(q^{[i]}; \bar{\alpha}_\eta^{[i]}\big)$. Analogously to Algorithm~\ref{alg:cavi}, iterations terminate once the change of the held-out surrogate ELBO falls below a prescribed threshold $\epsilon \!>\rmv 0$, i.e., $\big|\tilde{\mathcal{L}}_{\text{ho}}^{[i]} \rmv-\rmv \tilde{\mathcal{L}}_{\text{ho}}^{[i-1]}\big| < \epsilon$. If all local allocation factors $q(S_1 \midd \kappa), \ldots, q(S_N \midd \kappa)$ for the data $\bm{y}_{1:N}$ are required after termination (e.g., to approximate the posterior $q(K_+)$ of the number of occupied clusters as in Section~\ref{sec:Kplus}), the final responsibilities $\hat{r}^{(\kappa)}_{n,k}$ are computed in a single post-processing pass over $\bm{y}_{1:N}$ via \eqref{eq:resp} and \eqref{eq:resp_1}.
-
-% Each iteration of Algorithm~\ref{alg:svi} costs $\mathcal{O}(B T d)$ to form the inner products $\mathbb{E}_q[\bm{\theta}_k]^{\mathsf{T}} \bm{t}(\bm{y}_n)$ for $n \in \mathcal{B}^{[i]}$, $\mathcal{O}(B T^2)$ to evaluate the mini-batch responsibilities $r^{(\kappa)[i]}_{n,k}$ and update the weight, component-count, and concentration parameters, $\mathcal{O}\big(T (B d + C_B)\big)$ to update the atom parameters and moments, and $\mathcal{O}\big(N_{\text{ho}} T (T + d)\big)$ to evaluate the held-out surrogate ELBO $\tilde{\mathcal{L}}_{\text{ho}}^{[i]}$. For $N_{\text{ho}} = \mathcal{O}(B)$, the total per-iteration complexity remains $\mathcal{O}(B T^2 + B T d + T C_B)$, which reduces the computational cost by a factor of $N/B$ compared to Algorithm~\ref{alg:cavi} and is independent of $N$ for $B = \mathcal{O}(1)$. When $B = N$ and $\epsilon_i = 1$ for all $i$, the global updates of Algorithm~\ref{alg:svi} reduce to the full-batch CAVI updates of Algorithm~\ref{alg:cavi}.
-
-\paragraph{Mini-Batch Natural Gradient Step.}
-At iteration $i$, we draw a uniform mini-batch $\mathcal{B}^{[i]} \subset \{1, \ldots, N\}$ of size $B$ and evaluate local quantities $\rho_{n,k}^{(\kappa)[i]}$, $r_{n,k}^{(\kappa)[i]}$, and $\ell_n^{(\kappa)[i]} \triangleq \log \sum_{k=1}^{\kappa} \exp(\rho_{n,k}^{(\kappa)[i]})$ only for $n \in \mathcal{B}^{[i]}$ using the previous global parameters. Rescaling by $N/B$ gives unbiased estimators of the full-data sufficient statistics:
-\begin{align}
-\tilde{N}_k^{(\kappa)[i]} &= \frac{N}{B}\!\sum_{n \in \mathcal{B}^{[i]}} r_{n,k}^{(\kappa)[i]}, &
-\tilde{\bm{t}}'^{\,[i]}_k &= \frac{N}{B}\!\sum_{n \in \mathcal{B}^{[i]}} \tilde{w}_{n,k}^{[i]}\bm{t}(\bm{y}_n), \nn\\[-0.5mm]
-\tilde{N}'^{\,[i]}_k &= \frac{N}{B}\!\sum_{n \in \mathcal{B}^{[i]}} \tilde{w}_{n,k}^{[i]}, &
-\tilde{L}_\kappa^{[i]} &= \frac{N}{B}\!\sum_{n \in \mathcal{B}^{[i]}} \ell_n^{(\kappa)[i]},
-\label{eq:svi_noisy_stats}
-\end{align}
-where $\tilde{w}_{n,k}^{[i]} \triangleq \sum_{\kappa=k}^{T} \pi_\kappa^{[i-1]} r_{n,k}^{(\kappa)[i]}$. Substituting \eqref{eq:svi_noisy_stats} into \eqref{eq:etaupdate}, \eqref{eq:atomupdate}, and \eqref{eq:Kupdate} defines preliminary global natural parameters $\tilde{\alpha}_k^{(\kappa)[i]} = \bar{\alpha}_\eta^{[i-1]}/\kappa + \tilde{N}_k^{(\kappa)[i]}$, $\tilde{\bm{\tau}}_{k,1}^{[i]} = \bm{\gamma}_1 + \tilde{\bm{t}}'^{\,[i]}_k$, $\tilde{\tau}_{k,2}^{[i]} = \gamma_2 + \tilde{N}'^{\,[i]}_k$, and $\tilde{\phi}_\kappa^{[i]}$ (given by the right-hand side of \eqref{eq:Kupdate} evaluated at the global parameters from iteration $i-1$ globals with $\sum_{n=1}^N \ell_n^{(\kappa)}$ replaced by $\tilde{L}_\kappa^{[i]}$). Stepping along the noisy natural gradient with step size $\epsilon_i = (\tau_0 + i)^{-\kappa_0}$ using delay $\tau_0 \ge 0$ and forgetting rate $\kappa_0 \in (0.5, 1]$ yields convex-combination updates \citep{hoffman2013stochastic}:
-\begin{align}
-\alpha_k^{(\kappa)[i]} &= (1 - \epsilon_i)\alpha_k^{(\kappa)[i-1]} + \epsilon_i \tilde{\alpha}_k^{(\kappa)[i]}, \label{eq:svi_eta_update}\\
-\bm{\tau}_{k,1}^{[i]} &= (1 - \epsilon_i)\bm{\tau}_{k,1}^{[i-1]} + \epsilon_i \tilde{\bm{\tau}}_{k,1}^{[i]}, \label{eq:svi_theta_update1}\\
-\tau_{k,2}^{[i]} &= (1 - \epsilon_i)\tau_{k,2}^{[i-1]} + \epsilon_i \tilde{\tau}_{k,2}^{[i]}, \label{eq:svi_theta_update2}\\
-\phi_\kappa^{[i]} &= (1 - \epsilon_i)\phi_\kappa^{[i-1]} + \epsilon_i \tilde{\phi}_\kappa^{[i]}, \nn\\[-0.5mm]
-\pi_\kappa^{[i]} &= \frac{\exp(\phi_\kappa^{[i]})}{\sum_{\kappa'=1}^T \exp(\phi_{\kappa'}^{[i]})}. \label{eq:svi_K_update}
-\end{align}
-
-\paragraph{Concentration Update and Convergence.}
-Because $q(\alpha_\eta)$ depends only on global parameters, $(a_\eta^{[i]}, b_\eta^{[i]})$ are updated deterministically from $\pi_\kappa^{[i]}$ and $\alpha_k^{(\kappa)[i]}$ via \eqref{eq:ahat}--\eqref{eq:bhat} evaluated at $\bar{\alpha}_\eta^{[i-1]}$, followed by $\bar{\alpha}_\eta^{[i]} = a_\eta^{[i]} / b_\eta^{[i]}$. 
-%Since convex combinations \eqref{eq:svi_eta_update} preserve $\alpha_k^{(\kappa)[i]} > 0$, the positivity guarantee $b_\eta^{[i]} \ge b_0 > 0$ established in Section~\ref{sec:elbo} and Appendix~\ref{app:positivity} carries over directly to SVI. 
-To monitor convergence without $\mathcal{O}(N)$ passes, $\tilde{\mathcal{L}}$ is evaluated periodically on a fixed validation subsample $\mathcal{S}$ of size $N_{\text{sub}} = \mathcal{O}(B)$ by rescaling its local log-sum-exp sum by $N / N_{\text{sub}}$, preserving $\mathcal{O}(B T^2 + B T d + T C_B)$ per-step cost (see Algorithm~\ref{alg:svi} in Appendix~\ref{app:algorithms}). Setting $B = N$ and $\epsilon_i = 1$ recovers full-batch CAVI.
-
-[IDEA: I suggest the following new Section 4, do not want to overwrite the original since Franz is still working on it]
-%=====================================================================
 \section{Scalable Variational Inference for the Dynamic MFM}
 \label{sec:svi}
 
-Each full-batch CAVI iteration (Algorithm~\ref{alg:cavi} in Appendix~\ref{app:algorithms}) costs $\mathcal{O}(N T^2 + N T d + T C_B)$, creating two bottlenecks at scale: quadratic growth in the truncation level $T$ and linear passes over all $N$ observations. We address these two issues separately below via a restriction on the variational parameters of $q(\bm{\eta}^{(\kappa)} \midd \kappa)$ and mini-batch stochastic VI.
+Each full-batch CAVI iteration (Algorithm~\ref{alg:cavi} in Appendix~\ref{app:algorithms}) costs $\mathcal{O}(N T^2 + N T d + T C_B)$, creating two bottlenecks at scale: quadratic growth in the truncation level $T$ and full passes over all $N$ observations. We address both issues below via a shared-parameter restriction on $q(\bm{\eta}^{(\kappa)} \midd \kappa)$ and mini-batch stochastic VI.
 
 \subsection{Shared-Dirichlet Variational Family and Atom Sorting}
 \label{sec:tied_sorting}
 
-Maintaining separate factors $q(\bm{\eta}^{(\kappa)} \midd \kappa)$ across $\kappa \in \{1,\ldots,T\}$ incurs an $\mathcal{O}(N T^2)$ local-step cost per CAVI iteration. To scale linearly in $T$ without changing the generative model or surrogate ELBO, we restrict the variational family by sharing Dirichlet parameters across $\kappa$, setting $\hat{\alpha}_k^{(\kappa)} = a_k$ for a single vector $\bm{a} = (a_1,\ldots,a_T)$ so that $q(\bm{\eta}^{(\kappa)} \midd \kappa) = \mathcal{D}_\kappa(a_1,\ldots,a_\kappa)$. %(equivalently, the renormalized prefix of $\mathcal{D}_T(\bm{a})$). 
-Then $\mathbb{E}[\log \eta_k^{(\kappa)}] = \psi(a_k) - \psi(A_\kappa)$ with $A_\kappa \triangleq \sum_{j=1}^{\kappa} a_j$, and $-\psi(A_\kappa)$ cancels inside $q(S_n \midd \kappa)$. With $s_{n,k} \triangleq \psi(a_k) + \mathbb{E}_q[\log f(\bm{y}_n \midd \bm{\theta}_k)]$, we obtain $L_{n,\kappa} \triangleq \log \sum_{k=1}^{\kappa} \exp(s_{n,k})$, local scores $\ell_n^{(\kappa)} = L_{n,\kappa} - \psi(A_\kappa)$, and weights $w_{n,k} = \exp(s_{n,k}) \sum_{\kappa=k}^{T} \pi_\kappa \exp(-L_{n,\kappa})$ in $\mathcal{O}(N T)$ time. Unlike the separate-Dirichlet update \eqref{eq:etaupdate}, maximizing $\tilde{\mathcal{L}}$ over the shared parameters $\bm{a}$ admits no closed-form solution. We therefore approximate the coordinate update by setting $a_k = \bar{\alpha}_\eta \big(\sum_{\kappa=k}^{T} \pi_\kappa / \kappa\big) \big/ \big(\sum_{\kappa=k}^{T} \pi_\kappa\big) + N'_k$, combining the $\pi_\kappa$-weighted prior average over candidates containing atom $k$ with the marginalized count $N'_k$ from \eqref{eq:weightedstats}. Paired 10-trial ablations against the separate-Dirichlet formulation (Appendix~\ref{app:ablation_tied} and Table~\ref{tab:app_ablation_tied}) confirm virtually identical variational posteriors ($\mathrm{TV}(q_{\mathrm{sep}}(K), q_{\mathrm{shr}}(K)) \le 10^{-4}$, pairwise partition $\mathrm{ARI} = 1.000$) alongside $2.3\times$--$16.6\times$ speedups on \textsc{Thyroid}, \textsc{Zoo}, and \textsc{Fear} (Appendix~\ref{app:fear_exp}), while on \textsc{Hetero8} and \textsc{Soil} the shared-Dirichlet family is both $2.0\times$--$2.5\times$ faster and strictly more accurate ($100\%$ vs.\ $60\%$ exact $K_+$ recovery, higher ARI, and higher ELBO on \textsc{Hetero8}; $50\%$ vs.\ $40\%$ exact and higher ARI $0.583$ vs.\ $0.558$ on \textsc{Soil}).
+Maintaining separate factors $q(\bm{\eta}^{(\kappa)} \midd \kappa)$ across $\kappa \in \{1,\ldots,T\}$ incurs an $\mathcal{O}(N T^2)$ local-step cost per iteration. To scale linearly in $T$ without changing the generative model or surrogate ELBO, we restrict the variational family by sharing Dirichlet parameters across $\kappa$, setting $\hat{\alpha}_k^{(\kappa)} = a_k$ for a single vector $\bm{a} = (a_1,\ldots,a_T)$ so that $q(\bm{\eta}^{(\kappa)} \midd \kappa) = \mathcal{D}_\kappa(a_1,\ldots,a_\kappa)$. Then $\mathbb{E}[\log \eta_k^{(\kappa)}] = \psi(a_k) - \psi(A_\kappa)$ with $A_\kappa \triangleq \sum_{j=1}^{\kappa} a_j$, and $-\psi(A_\kappa)$ cancels inside $q(S_n \midd \kappa)$. With $s_{n,k} \triangleq \psi(a_k) + \mathbb{E}_q[\log f(\bm{y}_n \midd \bm{\theta}_k)]$, a single forward cumulative log-sum-exp sweep yields $L_{n,\kappa} \triangleq \log \sum_{k=1}^{\kappa} \exp(s_{n,k})$ and local scores $\ell_n^{(\kappa)} = L_{n,\kappa} - \psi(A_\kappa)$, while a reverse cumulative sweep yields the marginalized weights $w_{n,k} = \exp(s_{n,k}) \sum_{\kappa=k}^{T} \pi_\kappa \exp(-L_{n,\kappa})$, all in $\mathcal{O}(N T)$ time. Unlike the separate-Dirichlet update \eqref{eq:etaupdate}, maximizing $\tilde{\mathcal{L}}$ over the shared parameters $\bm{a}$ admits no closed-form solution. We therefore approximate the coordinate update by setting
+\be
+a_k = \bar{\alpha}_\eta \ist \frac{\sum_{\kappa=k}^{T} \pi_\kappa / \kappa}{\sum_{\kappa=k}^{T} \pi_\kappa} + N'_k \ist,
+\label{eq:shared_dir_update}
+\ee
+combining the $\pi_\kappa$-weighted prior concentration over candidates containing atom $k$ with the marginalized count $N'_k$ from \eqref{eq:weightedstats}. Controlled ablations against the separate-Dirichlet formulation (Appendix~\ref{app:ablations}) show that this approximation matches or improves upon separate-Dirichlet ELBO and clustering accuracy on small-to-moderate CAVI benchmarks at a $2.1\times$--$2.7\times$ speedup, while on larger SVI benchmarks it delivers a $2.5\times$ speedup and tighter cardinality estimates near $K_{\mathrm{true}}$ at the cost of a modest variational ELBO gap.
 
-Because candidate $\kappa$ accesses only $\bm{\theta}_{1:\kappa}$, an active cluster placed at index $k > K_+$ biases $q(K)$ upward (\emph{shared-atom ordering artifact}). At each iteration, we therefore calculate each atom's expected marginal weight $\bar{\eta}_k \triangleq \sum_{\kappa=k}^{T} \pi_\kappa \mathbb{E}[\eta_k^{(\kappa)}] = a_k \sum_{\kappa=k}^{T} \pi_\kappa / A_\kappa$ and sort the pairs $(\bm{\theta}_k, a_k)$ in descending order of $\bar{\eta}_k$, concentrating active clusters into the lowest indices $1,\ldots,K_+$. Because every atom carries a single weight parameter $a_k$, this joint permutation is exact across all candidates $\kappa$ simultaneously, whereas under separate Dirichlet factors $q(\bm{\eta}^{(\kappa)} \midd \kappa)$ moving a high-index atom into $1,\ldots,K_+$ requires re-aligning $\kappa$-specific parameters $\hat{\alpha}_k^{(\kappa)}$ across lower truncations $\kappa < k$, which can leave separate-Dirichlet CAVI in over-segmented local optima at moderate $K_{\mathrm{true}}$.
+Because candidate $\kappa$ accesses only $\bm{\theta}_{1:\kappa}$, an active cluster placed at index $k > K_+$ biases $q(K)$ upward (\emph{shared-atom ordering artifact}). At each iteration, we therefore compute each atom's expected marginal weight $\bar{\eta}_k \triangleq \sum_{\kappa=k}^{T} \pi_\kappa \ist \mathbb{E}[\eta_k^{(\kappa)}] = a_k \sum_{\kappa=k}^{T} \pi_\kappa / A_\kappa$ and permute the pairs $(\bm{\theta}_k, a_k)$ in descending order of $\bar{\eta}_k$, concentrating active clusters into the lowest indices $1,\ldots,K_+$. As confirmed in Appendix~\ref{app:ablations}, atom sorting eliminates upward $q(K)$ bias across both separate- and shared-Dirichlet variants.
 
 \subsection{Mini-Batch Stochastic Variational Inference}
 \label{sec:minibatch_svi}
 
-To scale to large $N$, we combine natural gradient ascent on $\tilde{\mathcal{L}}(q; \bar{\alpha}_\eta)$ with stochastic optimization over mini-batches of size $B \ll N$ \citep{hoffman2013stochastic, Hoffman2015}, exploiting that the allocations $\bm{S}_{1:N}$ are conditionally independent \emph{local} variables given the \emph{global} variables $(K, \alpha_\eta, \bm{\theta}_{1:T}, \bm{\eta}^{(1:T)})$. For generality, we state the updates for the separate-Dirichlet family of Section~\ref{sec:vi}, reducing per-iteration complexity from $\mathcal{O}(N T^2 + N T d + T C_B)$ to $\mathcal{O}(B T^2 + B T d + T C_B)$; substituting the shared-Dirichlet local pass and update of Section~\ref{sec:tied_sorting} immediately lowers this to $\mathcal{O}(B T + B T d + T C_B)$, matching truncated DP and finite-mixture SVI, which we use in Section~\ref{sec:svi_exp}.
+To scale to large $N$, we combine natural gradient ascent on $\tilde{\mathcal{L}}(q; \bar{\alpha}_\eta)$ with stochastic optimization over mini-batches of size $B \ll N$ \citep{hoffman2013stochastic, Hoffman2015}, exploiting that the allocations $\bm{S}_{1:N}$ are conditionally independent \emph{local} variables given the \emph{global} variables $(K, \alpha_\eta, \bm{\theta}_{1:T}, \bm{\eta}^{(1:T)})$. For generality, we state the updates for the separate-Dirichlet family of Section~\ref{sec:vi}, reducing per-iteration complexity from $\mathcal{O}(N T^2 + N T d + T C_B)$ to $\mathcal{O}(B T^2 + B T d + T C_B)$; substituting the shared-Dirichlet local pass and update \eqref{eq:shared_dir_update} immediately lowers this to $\mathcal{O}(B T + B T d + T C_B)$, matching truncated DP and finite-mixture SVI, which we employ in Section~\ref{sec:svi_exp}.
 
 \paragraph{Mini-Batch Natural Gradient Step.}
-At iteration $i$, we draw a uniform mini-batch $\mathcal{B}^{[i]} \subset \{1, \ldots, N\}$ of size $B$ and evaluate local quantities $\rho_{n,k}^{(\kappa)[i]}$, $r_{n,k}^{(\kappa)[i]}$, and $\ell_n^{(\kappa)[i]} \triangleq \log \sum_{k=1}^{\kappa} \exp(\rho_{n,k}^{(\kappa)[i]})$ only for $n \in \mathcal{B}^{[i]}$ using the previous global parameters. Rescaling by $N/B$ gives unbiased estimators of the full-data sufficient statistics:
+At iteration $i$, we draw a uniform mini-batch $\mathcal{B}^{[i]} \subset \{1, \ldots, N\}$ of size $B$ and evaluate the local quantities $\rho_{n,k}^{(\kappa)[i]}$, $r_{n,k}^{(\kappa)[i]}$, and $\ell_n^{(\kappa)[i]} \triangleq \log \sum_{k=1}^{\kappa} \exp\rmv\big(\rho_{n,k}^{(\kappa)[i]}\big)$ only for $n \in \mathcal{B}^{[i]}$ using the global parameters from iteration $i - 1$. Rescaling by $N/B$ gives unbiased estimators of the full-data sufficient statistics:
 \begin{align}
 \tilde{N}_k^{(\kappa)[i]} &= \frac{N}{B}\!\sum_{n \in \mathcal{B}^{[i]}} r_{n,k}^{(\kappa)[i]}, &
 \tilde{\bm{t}}'^{\,[i]}_k &= \frac{N}{B}\!\sum_{n \in \mathcal{B}^{[i]}} \tilde{w}_{n,k}^{[i]}\bm{t}(\bm{y}_n), \nn\\[-0.5mm]
@@ -1499,7 +1330,7 @@ At iteration $i$, we draw a uniform mini-batch $\mathcal{B}^{[i]} \subset \{1, \
 \tilde{L}_\kappa^{[i]} &= \frac{N}{B}\!\sum_{n \in \mathcal{B}^{[i]}} \ell_n^{(\kappa)[i]},
 \label{eq:svi_noisy_stats}
 \end{align}
-where $\tilde{w}_{n,k}^{[i]} \triangleq \sum_{\kappa=k}^{T} \pi_\kappa^{[i-1]} r_{n,k}^{(\kappa)[i]}$. Substituting \eqref{eq:svi_noisy_stats} into \eqref{eq:etaupdate}, \eqref{eq:atomupdate}, and \eqref{eq:Kupdate} defines preliminary global natural parameters $\tilde{\alpha}_k^{(\kappa)[i]} = \bar{\alpha}_\eta^{[i-1]}/\kappa + \tilde{N}_k^{(\kappa)[i]}$, $\tilde{\bm{\tau}}_{k,1}^{[i]} = \bm{\gamma}_1 + \tilde{\bm{t}}'^{\,[i]}_k$, $\tilde{\tau}_{k,2}^{[i]} = \gamma_2 + \tilde{N}'^{\,[i]}_k$, and $\tilde{\phi}_\kappa^{[i]}$ (given by the right-hand side of \eqref{eq:Kupdate} evaluated at the global parameters from iteration $i-1$ globals with $\sum_{n=1}^N \ell_n^{(\kappa)}$ replaced by $\tilde{L}_\kappa^{[i]}$). Stepping along the noisy natural gradient with step size $\epsilon_i = (\tau_0 + i)^{-\kappa_0}$ using delay $\tau_0 \ge 0$ and forgetting rate $\kappa_0 \in (0.5, 1]$ yields convex-combination updates \citep{hoffman2013stochastic}:
+where $\tilde{w}_{n,k}^{[i]} \triangleq \sum_{\kappa=k}^{T} \pi_\kappa^{[i-1]} r_{n,k}^{(\kappa)[i]}$. Substituting \eqref{eq:svi_noisy_stats} into \eqref{eq:etaupdate}, \eqref{eq:atomupdate}, and \eqref{eq:Kupdate} defines preliminary global natural parameters $\tilde{\alpha}_k^{(\kappa)[i]} = \bar{\alpha}_\eta^{[i-1]}/\kappa + \tilde{N}_k^{(\kappa)[i]}$, $\tilde{\bm{\tau}}_{k,1}^{[i]} = \bm{\gamma}_1 + \tilde{\bm{t}}'^{\,[i]}_k$, $\tilde{\tau}_{k,2}^{[i]} = \gamma_2 + \tilde{N}'^{\,[i]}_k$, and $\tilde{\phi}_\kappa^{[i]}$ (given by the right-hand side of \eqref{eq:Kupdate} evaluated at the global parameters from iteration $i-1$ with $\sum_{n=1}^N \ell_n^{(\kappa)}$ replaced by $\tilde{L}_\kappa^{[i]}$). Stepping along the noisy natural gradient with step size $\epsilon_i = (\tau_0 + i)^{-\kappa_0}$ using delay $\tau_0 \ge 0$ and forgetting rate $\kappa_0 \in (0.5, 1]$ yields the convex-combination updates \citep{hoffman2013stochastic}
 \begin{align}
 \alpha_k^{(\kappa)[i]} &= (1 - \epsilon_i)\alpha_k^{(\kappa)[i-1]} + \epsilon_i \tilde{\alpha}_k^{(\kappa)[i]}, \label{eq:svi_eta_update}\\
 \bm{\tau}_{k,1}^{[i]} &= (1 - \epsilon_i)\bm{\tau}_{k,1}^{[i-1]} + \epsilon_i \tilde{\bm{\tau}}_{k,1}^{[i]}, \label{eq:svi_theta_update1}\\
@@ -1509,20 +1340,19 @@ where $\tilde{w}_{n,k}^{[i]} \triangleq \sum_{\kappa=k}^{T} \pi_\kappa^{[i-1]} r
 \end{align}
 
 \paragraph{Concentration Update and Convergence.}
-Because $q(\alpha_\eta)$ depends only on global parameters, $(a_\eta^{[i]}, b_\eta^{[i]})$ are updated deterministically from $\pi_\kappa^{[i]}$ and $\alpha_k^{(\kappa)[i]}$ via \eqref{eq:ahat}--\eqref{eq:bhat} evaluated at $\bar{\alpha}_\eta^{[i-1]}$, followed by $\bar{\alpha}_\eta^{[i]} = a_\eta^{[i]} / b_\eta^{[i]}$.
-To monitor convergence without $\mathcal{O}(N)$ passes, $\tilde{\mathcal{L}}$ is evaluated periodically on a fixed validation subsample $\mathcal{S}$ of size $N_{\text{sub}} = \mathcal{O}(B)$ by rescaling its local log-sum-exp sum by $N / N_{\text{sub}}$, preserving $\mathcal{O}(B T^2 + B T d + T C_B)$ per-step cost (or $\mathcal{O}(B T + B T d + T C_B)$ under the shared-Dirichlet family; see Algorithm~\ref{alg:svi} in Appendix~\ref{app:algorithms}). Setting $B = N$ and $\epsilon_i = 1$ recovers full-batch CAVI.
+Because $q(\alpha_\eta)$ depends only on global parameters, $(a_\eta^{[i]}, b_\eta^{[i]})$ are updated deterministically from $\pi_\kappa^{[i]}$ and $\alpha_k^{(\kappa)[i]}$ via \eqref{eq:ahat}--\eqref{eq:bhat} evaluated at $\bar{\alpha}_\eta^{[i-1]}$, followed by $\bar{\alpha}_\eta^{[i]} = a_\eta^{[i]} / b_\eta^{[i]}$. To monitor convergence without $\mathcal{O}(N)$ passes, $\tilde{\mathcal{L}}$ is evaluated periodically on a fixed validation subsample $\mathcal{S}$ of size $N_{\text{sub}} = \mathcal{O}(B)$ by rescaling its local log-sum-exp sum by $N / N_{\text{sub}}$, preserving $\mathcal{O}(B T^2 + B T d + T C_B)$ per-step cost (or $\mathcal{O}(B T + B T d + T C_B)$ under the shared-Dirichlet family; see Algorithm~\ref{alg:svi} in Appendix~\ref{app:algorithms}). Setting $B = N$ and $\epsilon_i = 1$ recovers full-batch CAVI.
 
+%=====================================================================
 \section{Benchmarking the CAVI Algorithm}
 \label{sec:sims}
 
-We benchmark our proposed CAVI algorithm ({MFM-CAVI}) against the asymptotically exact telescoping sampler ({TS}) of \citet{SFS2021} as well as VI baselines for the truncated Dirichlet process mixture ({DP-CAVI}; \citealt{Blei2006}), the overfitted sparse finite mixture ({SFM-CAVI}; \citealt{Rousseau2011, MW2016, Fruehwirth2019}) with symmetric Dirichlet weights $\mathcal{D}_T(e_0)$ at both a sparse setting ($e_0 = 0.01$) and a uniform setting ($e_0 = 1.0$), and independent finite-mixture ELBO model selection ({FM-ELBO}; \citealt{Cherief-Abdellatif2019}), which fits a separate uniform-Dirichlet finite mixture for every candidate $k = 1, \ldots, T$ and maximizes $\log p(K = k) + \mathrm{ELBO}_k$ under the same prior $p(K)$. We evaluate four benchmarks spanning Gaussian, discrete, and heavy-tailed Student-$t$ component families: (i) \textsc{Hetero8}, a well-specified $K_{\mathrm{true}} = 8$ Gaussian mixture ($N = 500$, $\dim(\mathcal{Y}) = 4$) with alternating compact and elongated elliptical covariances; (ii) \textsc{Thyroid} ($N = 215$, $\dim(\mathcal{Y}) = 5$, $K_{\mathrm{true}} = 3$ clinical diagnoses; \citealt[Section~6.3]{SFS2021}); (iii) \textsc{Zoo} ($N = 101$, $J = 16$ categorical morphological variables spanning $36$ total levels, $K_{\mathrm{true}} = 7$ taxonomic classes; Forsyth, 1990) as a real discrete latent-class benchmark; and (iv) \textsc{Soil} (Statlog Landsat Satellite, $N = 2{,}000$ fit on \texttt{sat.tst} and $N_{\mathrm{held}} = 4{,}435$ disjoint held-out test on \texttt{sat.trn}, $p = 4$ standardized central-pixel spectral bands, $K_{\mathrm{true}} = 6$), modeled with multivariate Student-$t$ components ($\nu = 6$) rendered conditionally conjugate via Gaussian scale-mixture augmentation under the same independent normal--Wishart prior and Wishart precision hyperprior ($s_G = 6$; Appendix~\ref{app:models_priors}). (The additional two-class \textsc{Fear} infant temperament dataset of \citealt[Section~6.3]{SFS2021} is reported in Appendix~\ref{app:fear_exp}.) All methods share identical component families, hierarchical atom priors, truncation $T$, matched concentration priors ($a_0 = 1$, $b_0 = 0.3$), initialization, and restarts; full specifications and 10-trial numeric tables appear in Appendix~\ref{app:exp_details}.
+We benchmark our proposed separate-Dirichlet CAVI algorithm ({MFM-CAVI}, Section~\ref{sec:vi}) against the asymptotically exact telescoping sampler ({TS}) of \citet{SFS2021} and three VI baselines: the truncated Dirichlet process mixture ({DP-CAVI}; \citealt{Blei2006}), the overfitted sparse finite mixture ({SFM-CAVI}; \citealt{Rousseau2011, MW2016, Fruehwirth2019}) with sparse symmetric Dirichlet prior $\mathcal{D}_T(e_0)$ at $e_0 = 0.01$ (results for $e_0 = 1.0$ are additionally reported in Appendix~\ref{app:full_tables}), and exhaustive ELBO-based model selection ({FM-ELBO}; \citealt{Cherief-Abdellatif2019}), which fits independent finite mixtures for every $k = 1, \ldots, T$ and selects $k$ via $\log p_T(k) + \mathcal{L}_k$. We evaluate four benchmarks spanning three component families: (i) \textsc{Hetero8}, a well-specified $K_{\mathrm{true}} = 8$ Gaussian mixture ($N = 500$, $p = 4$) with alternating compact and elongated elliptical covariances; the two empirical benchmarks from \citet[Section~6.3]{SFS2021}, namely (ii) \textsc{Thyroid} ($N = 215$, $p = 5$, $K_{\mathrm{true}} = 3$ clinical diagnoses, Gaussian) and (iii) \textsc{Fear} ($N = 93$, three categorical variables with $10$ total levels, $K_{\mathrm{true}} = 2$ latent classes, Dirichlet--categorical); and (iv) \textsc{Soil} (UCI Statlog Landsat Satellite test set, $N = 2{,}000$, $p = 4$ standardized spectral bands, $K_{\mathrm{true}} = 6$), modeled with heavy-tailed multivariate Student-$t$ components ($\nu = 6$). All methods share identical component families, hierarchical atom priors, truncation $T \in \{20, 25\}$, matched concentration priors ($a_0 = 1$, $b_0 = 0.3$), initialization, and restarts; full specifications and 10-trial numeric tables appear in Appendix~\ref{app:exp_details}.
 
 \begin{figure*}[t]
 	\centering
 	\includegraphics[width=0.98\linewidth]{figs/fig_clustering_scatter_grid_CAVI.pdf}
 	\vspace{-2mm}
-	\caption{Clustering results of \textsc{Hetero8} (first two coordinates) and \textsc{Thyroid} (2D standardized PCA). %MFM-CAVI matches both ground truth and TS, whereas DP-CAVI merges clusters on \textsc{Hetero8} and both SFM-CAVI variants over-split clusters on both datasets.
-	}
+	\caption{Clustering results of \textsc{Hetero8} (first two coordinates) and \textsc{Thyroid} (2D standardized PCA).}
 	\label{fig:thyroid_clustering_realization}
 	\vspace{-2mm}
 \end{figure*}
@@ -1530,80 +1360,118 @@ We benchmark our proposed CAVI algorithm ({MFM-CAVI}) against the asymptotically
 \begin{figure}[t]
 	\vspace{1mm}
 	\centering
-	\includegraphics[width=0.96\columnwidth]{figs/fig_summary_legend_CAVI.pdf}\\[1.5mm]
+	\includegraphics[width=0.96\columnwidth]{figs/fig_summary_legend_cavi.pdf}\\[1.5mm]
 	\begin{subfigure}{0.49\columnwidth}
 		\centering
-		\includegraphics[width=\linewidth]{figs/fig_summary_kplus_ratio_CAVI_soil.pdf}
+		\includegraphics[width=\linewidth]{figs/fig_summary_kplus_ratio_cavi.pdf}
 		\caption{} \label{fig:Kplus_ratio_CAVI}
 	\end{subfigure}
 	\hfill
 	\begin{subfigure}{0.49\columnwidth}
 		\centering
-		\includegraphics[width=\linewidth]{figs/fig_summary_ari_CAVI_soil.pdf}
+		\includegraphics[width=\linewidth]{figs/fig_summary_ari_cavi.pdf}
 		\caption{} \label{fig:ari_CAVI}
 	\end{subfigure}
 	\vspace{-1mm}
-	\caption{Performance comparison of TS and CAVI methods across \textsc{Hetero8}, \textsc{Thyroid}, \textsc{Zoo}, and \textsc{Soil} (independent Student-$t$, $\nu = 6$; R TS is evaluated on the first three benchmarks supported by \citealt{SFS2021}): 
-		(a) Normalized cluster-count estimates $\mathbb{E}[K_+] / K_{\mathrm{true}}$ (mean $\pm$ 1 SD across 10 CAVI trials and 5 TS trials). The dotted line marks exact recovery ($1.0$),
-		%%  versus time, 
-		(b) Mean adjusted Rand index (ARI $\pm$ 1 SD) across benchmarks.}
-	\label{fig:CAVI_compare} 
+	\caption{Performance comparison of TS and CAVI methods across 10 VI trials (5 TS trials where applicable):
+		(a) Normalized cluster-count estimates $\mathbb{E}[K_+] / K_{\mathrm{true}}$ (mean $\pm$ 1 SD) on benchmarks with ground-truth labels (\textsc{Hetero8}, \textsc{Thyroid}, \textsc{Soil}; dotted line marks exact recovery $1.0$),
+		(b) Mean adjusted Rand index (ARI $\pm$ 1 SD) across all four benchmarks. %For \textsc{Fear}$^\ast$ (no external ground-truth labels), ARI is measured relative to the TS point partition.
+        }
+	\label{fig:CAVI_compare}
 	\vspace{-0mm}
 \end{figure}
 
-Figure~\ref{fig:Kplus_ratio_CAVI} presents the estimates $\mathbb{E}[K_+]$ normalized by $K_{\mathrm{true}}$, i.e., $\mathbb{E}[K_+]/K_{\mathrm{true}}$, where $1$ indicates perfect estimation of $K_+$ across 10 trials. MFM-CAVI achieves $100\%$ exact recovery of $K_{\mathrm{true}}$ on \textsc{Hetero8} ($8.00 \pm 0.00$), \textsc{Thyroid} ($3.00 \pm 0.00$), and \textsc{Zoo} ($7.00 \pm 0.00$, $\mathrm{ARI} = 0.869 \pm 0.000$, $\mathrm{AMI} = 0.864$, $\mathrm{NMI} = 0.880$), surpassing both TS and FM-ELBO on \textsc{Zoo}, where small taxonomic classes (sizes $4$ and $5$) cause both R TS ($4.25 \pm 0.22$, $0\%$ exact, $\mathrm{ARI} = 0.828$) and FM-ELBO ($4.00 \pm 0.00$, $0\%$ exact, $\mathrm{ARI} = 0.819$) to merge clusters. On the larger heavy-tailed \textsc{Soil} benchmark ($K_{\mathrm{true}} = 6$, $T = 20$), shared-Dirichlet MFM-CAVI again delivers the closest cardinality recovery ($\mathbb{E}[K_+] = 6.60 \pm 1.28$, $\mathrm{MAE} = 0.80$, $50\%$ exact) and highest clustering accuracy ($\mathrm{ARI} = 0.583 \pm 0.048$, $\mathrm{NMI} = 0.669$, disjoint held-out $\mathrm{ARI}_{\mathrm{held}} = 0.596 \pm 0.052$; separate-Dirichlet MFM-CAVI: $6.80 \pm 1.72$, $40\%$ exact, $\mathrm{ARI} = 0.558$). By contrast, DP-CAVI succeeds only at low cardinality (\textsc{Thyroid}), collapsing to $6.80 \pm 0.60$ ($10\%$ exact) on \textsc{Hetero8}, missing $K_{\mathrm{true}} = 7$ on $20\%$ of \textsc{Zoo} trials ($6.80 \pm 0.40$), and severely under-clustering \textsc{Soil} at $4.20 \pm 0.40$ ($0\%$ exact, $\mathrm{ARI} = 0.486$, $\mathrm{ARI}_{\mathrm{held}} = 0.494$). Both SFM-CAVI baselines remain brittle across datasets and sensitive to $e_0$: extra atoms split wider or heavy-tailed clusters on \textsc{Hetero8} ($9.09$/$10.48$), \textsc{Thyroid} ($4.80$/$4.90$, $0\%$ exact), and \textsc{Soil} ($8.00 \pm 1.73$ with $\mathrm{ARI} = 0.524$ at $e_0 = 0.01$; $10.00 \pm 1.34$ with $\mathrm{ARI} = 0.493$ at $e_0 = 1.0$), while $e_0 = 1.0$ also over-splits \textsc{Zoo} ($7.57 \pm 0.46$, $40\%$ exact). Exhaustive FM-ELBO likewise over-selects on \textsc{Soil} at $8.60 \pm 0.66$ ($0\%$ exact, $\mathrm{ARI} = 0.517$, $\mathrm{ARI}_{\mathrm{held}} = 0.529$).
+Figure~\ref{fig:Kplus_ratio_CAVI} shows the normalized cluster-count estimates $\mathbb{E}[K_+] / K_{\mathrm{true}}$. MFM-CAVI achieves $100\%$ exact recovery of $K_{\mathrm{true}}$ on \textsc{Thyroid} ($3.00 \pm 0.00$) and \textsc{Fear} ($2.00 \pm 0.00$), $90\%$ exact recovery on \textsc{Hetero8} ($8.10 \pm 0.30$, $\mathrm{MAE} = 0.10$), and attains the lowest $\mathrm{MAE}(K_+)$ on the heavy-tailed \textsc{Soil} dataset ($5.70 \pm 0.90$, $\mathrm{MAE} = 0.70$, $40\%$ exact). By contrast, DP-CAVI succeeds when $K_{\mathrm{true}} \le 3$ (\textsc{Thyroid}, \textsc{Fear}) because its leading stick-breaking weights suffice, but under-clusters substantially once $K_{\mathrm{true}} \ge 6$ ($6.80 \pm 0.60$ on \textsc{Hetero8}; $4.10 \pm 0.30$ on \textsc{Soil}, $0\%$ exact) due to geometric weight decay. SFM-CAVI ($e_0 = 0.01$) consistently over-splits across all four benchmarks ($9.09 \pm 1.04$ on \textsc{Hetero8}; $4.80 \pm 0.40$ with $0\%$ exact on \textsc{Thyroid}; $2.70 \pm 1.10$ on \textsc{Fear}; $12.40 \pm 0.66$ on \textsc{Soil}), and $e_0 = 1.0$ amplifies this inflation further (Table~\ref{tab:app_cavi_full}). FM-ELBO achieves exact recovery on \textsc{Hetero8}, \textsc{Thyroid}, and \textsc{Fear}, yet over-splits on \textsc{Soil} ($8.40 \pm 0.49$, $\mathrm{MAE} = 2.40$, $0\%$ exact).
 
-Clustering quality in Figures~\ref{fig:thyroid_clustering_realization} and~\ref{fig:ari_CAVI} mirrors these findings: MFM-CAVI closely matches TS and FM-ELBO in ARI on \textsc{Hetero8} and \textsc{Thyroid}, outperforms TS and FM-ELBO on \textsc{Zoo}, and leads every baseline on \textsc{Soil} by $+0.059$ to $+0.097$ ARI (and $+0.056$ to $+0.102$ held-out ARI; representative \textsc{Soil} scatter and contingency matrices appear in Figure~\ref{fig:app_soil_studentt_cavi} in Appendix~\ref{app:full_tables}). In wall-clock time (Table~\ref{tab:app_cavi_full}), MFM-CAVI is $4.8\times$--$40.5\times$ faster than TS ($5.9\ist\text{s}$ vs.\ $239.5\ist\text{s}$ on \textsc{Hetero8}; $25.4\ist\text{s}$ vs.\ $122.8\ist\text{s}$ on \textsc{Thyroid}; $4.76\ist\text{s}$ vs.\ $188.5\ist\text{s}$ on \textsc{Zoo}) and $2.6\times$--$12.8\times$ faster than FM-ELBO ($75.9\ist\text{s}$, $82.8\ist\text{s}$, $12.38\ist\text{s}$, and $245.1\ist\text{s}$ vs.\ $32.5\ist\text{s}$ on \textsc{Soil}), which must refit $T$ separate mixture models. Relative to DP-CAVI and SFM-CAVI, separate-Dirichlet MFM-CAVI incurs a $2.7\times$--$5.0\times$ overhead on \textsc{Thyroid} ($25.4\ist\text{s}$ vs.\ $5.1$--$6.6\ist\text{s}$), \textsc{Zoo} ($4.76\ist\text{s}$ vs.\ $1.45$--$1.59\ist\text{s}$), and \textsc{Soil} ($78.8\ist\text{s}$ vs.\ $20.6$--$29.5\ist\text{s}$) from its $\mathcal{O}(N T^2)$ candidate loop, whereas shared-Dirichlet MFM-CAVI narrows this gap to $1.5\times$--$1.9\times$ on \textsc{Hetero8} ($5.9\ist\text{s}$ vs.\ $3.1$--$4.0\ist\text{s}$), $1.2\times$--$1.3\times$ on \textsc{Zoo} ($1.88\ist\text{s}$; $100\times$ faster than TS), and $1.1\times$--$1.6\times$ on \textsc{Soil} ($32.5\ist\text{s}$; see Appendix~\ref{app:ablation_tied} for the paired ablation across all benchmarks). Posterior pmfs of $K$ and $K_+$ (Figure~\ref{fig:postK_CAVI} in Appendix~\ref{app:full_tables}) confirm exact mode agreement with TS on \textsc{Hetero8} and \textsc{Thyroid} (and on \textsc{Fear} in Appendix~\ref{app:fear_exp}), while recovering $K_{\mathrm{true}} = 7$ cleanly on \textsc{Zoo}.
+Clustering accuracy in Figures~\ref{fig:thyroid_clustering_realization} and~\ref{fig:ari_CAVI} reinforces these cardinality results. MFM-CAVI matches TS closely in adjusted Rand index (ARI) on \textsc{Hetero8} ($0.988 \pm 0.007$ vs.\ $0.994 \pm 0.007$), \textsc{Thyroid} ($0.878$ vs.\ $0.878$), and \textsc{Fear} ($\mathrm{ARI} = 0.991$ relative to TS, with the lowest class-profile MAE of $0.0235$ against published profiles), while outperforming DP-CAVI ($0.796$ on \textsc{Hetero8}; $0.467$ on \textsc{Soil}), SFM-CAVI ($0.848$ on \textsc{Thyroid}; $0.611$ on \textsc{Fear}; $0.468$ on \textsc{Soil}), and FM-ELBO on \textsc{Soil} ($0.560 \pm 0.077$ vs.\ $0.523 \pm 0.007$). In wall-clock time (Table~\ref{tab:app_cavi_full} in Appendix~\ref{app:full_tables}), MFM-CAVI is $4.8\times$ to $57.4\times$ faster than TS ($10.56\ist\text{s}$ vs.\ $210.99\ist\text{s}$ on \textsc{Hetero8}; $20.78\ist\text{s}$ vs.\ $100.39\ist\text{s}$ on \textsc{Thyroid}; $0.86\ist\text{s}$ vs.\ $49.33\ist\text{s}$ on \textsc{Fear}) and up to $5.8\times$ faster than FM-ELBO ($10.56\ist\text{s}$ vs.\ $41.89\ist\text{s}$ on \textsc{Hetero8}; $66.06\ist\text{s}$ vs.\ $384.76\ist\text{s}$ on \textsc{Soil}). Separate-Dirichlet MFM-CAVI pays the expected $\mathcal{O}(N T^2)$ factor relative to single-run DP-CAVI and SFM-CAVI, while the shared-Dirichlet ablation in Appendix~\ref{app:ablations} closes this gap at a $2.1\times$--$2.7\times$ speedup. Posterior pmfs of $K$ and $K_+$ (Figure~\ref{fig:postK_CAVI} in Appendix~\ref{app:full_tables}) confirm exact mode agreement between MFM-CAVI and TS on all MCMC-benchmarked datasets.
 
+%=====================================================================
 \section{Demonstrating the SVI Algorithm}
 \label{sec:svi_exp}
 
-We next evaluate our stochastic VI algorithm ({MFM-SVI}, using the shared-Dirichlet variant of Section~\ref{sec:tied_sorting} with atom sorting) against stochastic VI counterparts {DP-SVI}, {SFM-SVI} ($e_0 \in \{0.01, 1.0\}$), and {FM-ELBO} on four large-scale real datasets spanning both continuous embeddings and high-dimensional discrete count data where full MCMC is impractical: (i) \textsc{CIFAR-10} ($50{,}000$ training and $10{,}000$ test images represented by frozen DINOv2 embeddings projected onto $p = 16$ principal components, $K_{\mathrm{true}} = 10$), (ii) \textsc{Pendigits} (UCI Pen-Based Handwritten Digits, $N = 9{,}492$ training and $1{,}500$ held-out test observations, $p = 10$ standardized PCA features, $K_{\mathrm{true}} = 10$), (iii) \textsc{DBPedia-14} ($560{,}000$ training and $70{,}000$ test documents represented by L2-normalized frozen BGE-base embeddings projected onto $p = 20$ principal components, $K_{\mathrm{true}} = 14$), and (iv) \textsc{20 Newsgroups} ($N = 10{,}944$ training and $7{,}252$ test documents over $V = 2{,}000$ bag-of-words terms, $K_{\mathrm{true}} = 20$ topics; Lang, 1995), modeled with a conjugate Dirichlet--Multinomial component family using sparse CSR sufficient-statistic updates (omitting the $T = 60$ {FM-ELBO} sweep due to its $60\times$ cost). All methods share identical mini-batch sizes, step-size schedules, hierarchical normal--Wishart or symmetric Dirichlet atom priors, matched concentration priors ($a_0 = 1$, $b_0 = 0.3$), truncations $T \in \{40, 35, 50, 60\}$, and random initializations over 10 independent seeds (details in Appendix~\ref{app:exp_details}).
+We next evaluate our stochastic VI algorithm ({MFM-SVI}, using the shared-Dirichlet variant of Section~\ref{sec:tied_sorting} with atom sorting) against {DP-SVI}, {SFM-SVI} ($e_0 = 0.01$; $e_0 = 1.0$ appears in Appendix~\ref{app:full_tables}), and exhaustive {FM-ELBO} across four large-scale benchmarks spanning four data modalities and three exponential families:
+\begin{enumerate}[label=(\roman*), leftmargin=*, itemsep=1pt, topsep=2pt]
+	\item \textsc{CIFAR-10} ($N = 50{,}000$ train / $10{,}000$ test, $p = 768$, $K_{\mathrm{true}} = 10$, $T = 40$): frozen DINOv2 ViT-B/14 CLS image embeddings \citep{Oquab2023}, mean-centered on the training split and $\ell_2$-normalized onto $\mathbb{S}^{767}$, modeled with spherical von Mises--Fisher (vMF) components ($\kappa = 12$);
+	\item \textsc{Pendigits} ($N = 9{,}492$ train / $1{,}500$ held-out test, $p = 10$ standardized PCA features, $K_{\mathrm{true}} = 10$, $T = 35$): UCI Pen-Based Handwritten Digits modeled with independent normal--Wishart Gaussian components ($s_G = 5.0$);
+	\item \textsc{DBPedia-14} ($N = 560{,}000$ train / $70{,}000$ test, $p = 768$, $K_{\mathrm{true}} = 14$, $T = 50$): frozen BGE-base-en-v1.5 CLS text embeddings \citep{Zhang2015, Xiao2023}, training-split mean-centered and $\ell_2$-normalized, modeled with spherical vMF components ($\kappa = 12$);
+	\item \textsc{PBMC-8} ($N = 3{,}195$ train / $799$ held-out test, $V = 1{,}000$ genes, $K_{\mathrm{true}} = 8$, $T = 25$): FACS-sorted single-cell RNA-seq UMI counts from eight human PBMC populations (\texttt{Zhengmix8eq} \citep{Duo2018}), using top-$1{,}000$ Binomial-deviance genes and median-normalized counts modeled with sparse Dirichlet--multinomial components ($a_{\mathrm{dir},0} = 0.1$).
+\end{enumerate}
+All preprocessing statistics (PCA projections, embedding means, gene selection, and library medians) are fitted strictly on each training split to prevent data leakage, and all methods share identical mini-batch sizes, step-size schedules, atom priors, truncations $T$, and random initializations across 10 seeds ($20$ restarts on \textsc{CIFAR-10}, \textsc{Pendigits}, and \textsc{DBPedia-14}; $8$ restarts on \textsc{PBMC-8}). For the vMF benchmarks, fixed conjugate $\kappa$ is validated without test-label leakage via training-subsample Cosine Silhouette (\texttt{CosSil}) across $\kappa \in \{5,\ldots,40\}$ (selecting $\kappa = 15$ on \textsc{CIFAR-10} and $\kappa = 12$ on \textsc{DBPedia-14}), whereas marginal-likelihood criteria (ELBO/ICL) increase monotonically as allocation entropy collapses under misspecified isotropic likelihoods \citep{Cai2021}. Our primary comparison matches $\kappa = 12$ across all methods so every model shares the same generative likelihood; full $\kappa$-sweeps and $\kappa = 15$ results appear in Appendix~\ref{app:vmf_diagnostics}. Complete hyperparameters and tables appear in Appendix~\ref{app:exp_details}.
 
-\begin{figure*}[t]
-	\centering
-	\includegraphics[width=0.94\linewidth]{figs/fig_clustering_scatter_grid_SVI.pdf}
-	\vspace{-2mm}
-	\caption{2D t-SNE representation of clustering results for \textsc{CIFAR-10} ($K_{\mathrm{true}} = 10$). %MFM-SVI recovers coherent visual clusters near $K_{\mathrm{true}}$, whereas DP-SVI merges distinct classes and both SFM-SVI variants over-segment into $18$ components.
-	}
-	\label{fig:cifar10_clustering_realization}
-	\vspace{-2mm}
-\end{figure*}
-
-\begin{figure*}[t]
+\begin{figure}[t]
 	\vspace{1mm}
 	\centering
-	\includegraphics[width=0.58\linewidth]{figs/fig_summary_legend_SVI.pdf}\\[1.5mm]
-	\begin{subfigure}{0.49\linewidth}
+	\includegraphics[width=0.92\columnwidth]{figs/fig_summary_legend_svi.pdf}\\[1.5mm]
+	\begin{subfigure}{0.49\columnwidth}
 		\centering
-		\includegraphics[width=\linewidth]{figs/fig_summary_kplus_ratio_SVI.pdf}
+		\includegraphics[width=\linewidth]{figs/fig_summary_kplus_ratio_svi.pdf}
 		\caption{} \label{fig:Kplus_ratio_SVI}
 	\end{subfigure}
 	\hfill
-	\begin{subfigure}{0.49\linewidth}
+	\begin{subfigure}{0.49\columnwidth}
 		\centering
-		\includegraphics[width=\linewidth]{figs/fig_summary_ari_SVI.pdf}
+		\includegraphics[width=\linewidth]{figs/fig_summary_ari_svi.pdf}
 		\caption{} \label{fig:ari_SVI}
 	\end{subfigure}
 	\vspace{-1mm}
-	\caption{Performance comparison of SVI methods side-by-side across all six benchmarks---\textsc{CIFAR-10} (PCA-16 Gaussian and $768$-dim vMF), \textsc{DBPedia-14} (PCA-20 Gaussian and $768$-dim vMF), \textsc{Pendigits}, and \textsc{20 Newsgroups} (`20NG`; FM-ELBO omitted on `20NG` and the $768$-dim vMF runs): 
-		(a) Normalized $\mathbb{E}[K_+] / K_{\mathrm{true}}$ (mean $\pm$ 1 SD over 10 seeds), 
-		(b) Mean held-out ARI ($\pm$ 1 SD over 10 seeds).}
-	\label{fig:SVI_compare} 
+	\caption{Performance comparison of SVI methods across 10 seeds on \textsc{CIFAR-10}, \textsc{Pendigits}, \textsc{DBPedia-14}, and \textsc{PBMC-8}:
+		(a) Normalized held-out $\mathbb{E}[K_+] / K_{\mathrm{true}}$ (mean $\pm$ 1 SD; dotted line marks exact recovery $1.0$),
+		(b) Mean held-out ARI ($\pm$ 1 SD).}
+	\label{fig:SVI_compare}
 	\vspace{-0mm}
-\end{figure*}
+\end{figure}
 
-Figures~\ref{fig:Kplus_ratio_SVI} and~\ref{fig:ari_SVI} report $\mathbb{E}[K_+]/K_{\mathrm{true}}$ and ARI across the four SVI benchmarks: MFM-SVI achieves the highest ARI on every benchmark while avoiding both DP under-clustering and SFM/FM-ELBO over-segmentation. On \textsc{CIFAR-10} ($K_{\mathrm{true}} = 10$, $T = 40$), MFM-SVI estimates $\mathbb{E}[K_+] = 11.10 \pm 2.17$ with the best ARI ($0.753 \pm 0.050$) and AMI ($0.846$), whereas DP-SVI collapses to $5.90 \pm 0.30$ and both SFM-SVI variants ($20.20$) and FM-ELBO ($21.50$) split into more than twice the true number of classes. On \textsc{Pendigits} ($K_{\mathrm{true}} = 10$, $T = 35$), MFM-SVI estimates $13.70 \pm 2.45$ and attains the highest ARI ($0.621 \pm 0.050$), while DP-SVI collapses to $6.00 \pm 0.00$ and SFM-SVI ($28.50$--$28.81$) and FM-ELBO ($29.11$) inflate near the truncation ceiling. On \textsc{DBPedia-14} ($N = 560{,}000$, $K_{\mathrm{true}} = 14$, $T = 50$), MFM-SVI again achieves the highest ARI ($0.552 \pm 0.061$) and AMI ($0.740$) with $\mathbb{E}[K_+] = 23.76 \pm 6.00$, outperforming DP-SVI (under-clustering at $8.80 \pm 0.87$) as well as SFM-SVI ($35.17$) and FM-ELBO ($35.29$). On \textsc{20 Newsgroups} ($K_{\mathrm{true}} = 20$, $T = 60$, Dirichlet--Multinomial), MFM-SVI leads every metric: $\mathbb{E}[K_+] = 18.62 \pm 2.47$ ($\mathrm{MAE} = 2.20$, $30\%$ exact vs.\ $10\%$--$20\%$ for baselines), held-out ARI $0.194 \pm 0.016$ (vs.\ $0.181$ DP, $0.192$ SFM), AMI $0.397 \pm 0.009$ (vs.\ $0.392$), NMI $0.402 \pm 0.008$ (vs.\ $0.397$), and held-out predictive log-likelihood $-171.91$ (vs.\ $-172.09$ to $-172.19$). Note that raw unigram bag-of-words clustering on \textsc{20 Newsgroups} has an oracle $K = 20$ Dirichlet--Multinomial ceiling near $\mathrm{ARI} \approx 0.204$ ($\mathrm{AMI} \approx 0.387$), which MFM-SVI nearly matches without knowing $K_{\mathrm{true}}$, while the $\mathcal{O}(V)$ atom-KL penalty in high vocabulary dimension ($V = 2{,}000$) naturally moderates over-splitting across all baselines. The scatter realization in Figure~\ref{fig:cifar10_clustering_realization} illustrates the clustering failure modes visually on \textsc{CIFAR-10}, and the variational posteriors $q(K)$ in Figure~\ref{fig:postK_SVI} (Appendix~\ref{app:full_tables}) confirm controlled model-cardinality inference across all four benchmarks. Crucially, the shared-Dirichlet variant of MFM-SVI achieves near-parity in wall-clock time with DP-SVI and SFM-SVI (Table~\ref{tab:app_svi_full}): $78.0\ist\text{s}$ vs.\ $71.8$--$73.0\ist\text{s}$ on \textsc{CIFAR-10}, $58.0\ist\text{s}$ vs.\ $55.7$--$57.5\ist\text{s}$ on \textsc{Pendigits}, $103.6\ist\text{s}$ vs.\ $97.5$--$97.7\ist\text{s}$ on \textsc{DBPedia-14}, and $44.4\ist\text{s}$ vs.\ $37.1$--$37.7\ist\text{s}$ ($1.18\times$ slowest baseline) on \textsc{20 Newsgroups}, while delivering $19.6\times$--$27.8\times$ speedups over FM-ELBO ($1{,}531.8\ist\text{s}$, $1{,}136.7\ist\text{s}$, and $2{,}885.4\ist\text{s}$). Thus, the shared-Dirichlet variant of MFM-SVI delivers joint MFM cardinality inference and superior clustering accuracy at essentially standard SVI cost.
+\subsection{Cardinality Recovery, Clustering Accuracy, and Runtime}
+\label{sec:svi_main_results}
 
-\paragraph{Full-dimensional spherical embeddings (von Mises--Fisher atoms).}
-To eliminate PCA bottlenecks on high-dimensional neural representations while remaining strictly within our conjugate exponential-family interface, we also evaluate 10-seed SVI directly on the full $p = 768$-dimensional L2-normalized embeddings of \textsc{CIFAR-10} and \textsc{DBPedia-14} using von Mises--Fisher (vMF) component atoms (Appendix~\ref{app:vmf_exp} and Table~\ref{tab:app_vmf_full}). On \textsc{CIFAR-10} ($\kappa = 20$), MFM-SVI raises test $\mathrm{ARI}$ from $0.753 \pm 0.050$ (PCA-16 Gaussian) to $\mathbf{0.815 \pm 0.044}$ and $\mathrm{AMI}$ from $0.846 \pm 0.027$ to $\mathbf{0.871 \pm 0.017}$ with $\mathbb{E}[K_+] = 13.40 \pm 1.84$ in $84.1\ist\text{s}$, outperforming DP-SVI ($6.50 \pm 1.27$, $\mathrm{ARI} = 0.542$) and both SFM-SVI settings ($17.17$--$17.20$, $\mathrm{ARI} = 0.761$) with $100\%$ of $q(K)$ mass concentrated in $K \in [10, 16]$. On \textsc{DBPedia-14} at the $K_{\mathrm{true}}$-calibrated concentration ($\kappa = 37$), MFM-SVI attains the closest cluster count ($\mathbb{E}[K_+] = 15.30 \pm 5.31$, $\mathrm{MAE} = 4.30$, $20\%$ exact, $q(K)$ mode at $K = 14$) and leads every separation metric ($\mathrm{ARI} = 0.430 \pm 0.087$, $\mathrm{AMI} = 0.684 \pm 0.052$) over DP-SVI ($8.70 \pm 1.44$, $\mathrm{ARI} = 0.294$) and SFM-SVI ($16.10$, $\mathrm{ARI} = 0.409$), while revealing a shared-$\kappa$ granularity trade-off in $p = 768$ that we analyze in Appendix~\ref{app:vmf_exp}.
+Figures~\ref{fig:Kplus_ratio_SVI} and~\ref{fig:ari_SVI} (full 10-seed metrics in Table~\ref{tab:app_svi_full}, Appendix~\ref{app:full_tables}) demonstrate that MFM-SVI achieves the lowest $\mathrm{MAE}(K_+)$ on all four benchmarks and the highest or tied-highest ARI while running at virtually the same wall-clock cost as single-run DP-SVI and SFM-SVI:
+\begin{itemize}[leftmargin=*, itemsep=2pt, topsep=2pt]
+	\item \textbf{\textsc{CIFAR-10} ($K_{\mathrm{true}} = 10$):} MFM-SVI attains $0.871 \pm 0.024$ ARI and $0.897$ AMI with $\mathbb{E}[K_+] = 11.50 \pm 0.81$ ($\mathrm{MAE} = 1.50$, $10\%$ exact), outperforming DP-SVI ($5.20 \pm 0.40$, $\mathrm{ARI} = 0.481$) and SFM-SVI ($16.81 \pm 0.64$, $\mathrm{MAE} = 6.81$, $\mathrm{ARI} = 0.784$), and reducing cardinality error below exhaustive FM-ELBO ($11.95 \pm 0.72$, $\mathrm{MAE} = 1.95$, $\mathrm{ARI} = 0.874$) without fitting $T = 40$ separate mixtures.
+	\item \textbf{\textsc{Pendigits} ($K_{\mathrm{true}} = 10$):} MFM-SVI reduces $\mathrm{MAE}(K_+)$ by $90\%$ relative to both SFM-SVI and FM-ELBO ($1.90$ vs.\ $19.23$ and $18.90$, estimating $\mathbb{E}[K_+] = 11.90 \pm 0.94$ vs.\ $29.23$ and $28.90$) and attains the highest ARI ($0.626 \pm 0.036$ vs.\ $0.442$ DP, $0.565$ SFM, $0.543$ FM-ELBO). Sensitivity to the Wishart precision hyperprior scale $s_G$ on \textsc{Pendigits} is documented in Appendix~\ref{app:sg_sensitivity}.
+	\item \textbf{\textsc{DBPedia-14} ($K_{\mathrm{true}} = 14$):} Scaling to $N = 560{,}000$, MFM-SVI achieves $\mathbb{E}[K_+] = 18.13 \pm 1.62$ ($\mathrm{MAE} = 4.13$), $\mathrm{ARI} = 0.643 \pm 0.007$, and $\mathrm{AMI} = 0.779$, outperforming DP-SVI ($7.63 \pm 0.48$, $\mathrm{ARI} = 0.504$) and cutting SFM-SVI's cardinality error by $87\%$ ($44.70 \pm 0.65$, $\mathrm{MAE} = 30.70$, $\mathrm{ARI} = 0.604$), while matching FM-ELBO ($\mathbb{E}[K_+] = 18.38 \pm 1.80$, $\mathrm{MAE} = 4.38$, $\mathrm{ARI} = 0.649$) at a fraction of its cost.
+	\item \textbf{\textsc{PBMC-8} ($K_{\mathrm{true}} = 8$):} MFM-SVI leads across every metric: $\mathbb{E}[K_+] = 8.10 \pm 0.83$ ($\mathrm{MAE} = 0.50$, $60\%$ exact), $\mathrm{ARI} = 0.650 \pm 0.027$, $\mathrm{AMI} = 0.770$, and held-out predictive log-likelihood $-863.47$ nats/cell, compared with $6.40$ ($\mathrm{ARI} = 0.643$, $\mathrm{PLL} = -865.82$) for DP-SVI, $6.50$ ($\mathrm{ARI} = 0.643$, $\mathrm{PLL} = -865.72$) for SFM-SVI, and $6.40$ ($\mathrm{ARI} = 0.629$, $\mathrm{PLL} = -866.09$) for FM-ELBO, at a $21.4\times$ speedup over FM-ELBO ($28.7\ist\text{s}$ vs.\ $612.8\ist\text{s}$).
+\end{itemize}
+At matched 8--10 restart budgets (Table~\ref{tab:app_svi_full}), shared-Dirichlet MFM-SVI stays within $1.9\%$--$9.4\%$ of single-run DP-SVI and SFM-SVI wall-clock runtime ($28.7\ist\text{s}$--$103.8\ist\text{s}$ vs.\ $27.2\ist\text{s}$--$94.9\ist\text{s}$) while avoiding FM-ELBO's $\mathcal{O}(T)$-fold sweep ($20\times$--$40\times$ faster). As a fairness check under per-method \texttt{CosSil}-optimal $\kappa$ selection (Appendix~\ref{app:vmf_diagnostics}), MFM-SVI still outperforms DP-SVI and SFM-SVI by $+7.4$ and $+5.0$ ARI on \textsc{CIFAR-10} ($\kappa = 15$ vs.\ $30$ and $12$) and $+10.5$ and $+11.2$ ARI on \textsc{DBPedia-14} ($\kappa = 12$ vs.\ $15$ and $10$) with higher cross-seed stability.
 
-\section{Conclusion and Limitations}
-\label{sec:conclusion}
+\subsection{Sensitivity and Runtime Scaling with Truncation Ceiling $T$}
+\label{sec:svi_truncation}
 
-We introduced the first CAVI and mini-batch SVI algorithms for the dynamic mixture of finite mixtures model of \citet{SFS2021}. By coupling all $K$-specific mixture models through a common sequence of conjugate (or scale-mixture conditionally conjugate) exponential-family component atoms, linearizing the non-conjugate Dirichlet normalizing constant with a convex tangent bound for the learned concentration parameter $\alpha_\eta$, and reducing the candidate loop to $\mathcal{O}(T)$ complexity via a shared-Dirichlet approximation with exact atom sorting, our algorithms jointly quantify posterior uncertainty over $K$, $K_+$, and cluster structure at standard VI speed. Across eight main-body CAVI and SVI benchmarks---including heavy-tailed Student-$t$ mixtures on \textsc{Soil}---together with the \textsc{Fear} LCA benchmark (Appendix~\ref{app:fear_exp}) and full $768$-dimensional spherical von Mises--Fisher SVI experiments without PCA truncation, MFM-VI matches MCMC mode recovery while achieving $4.8\times$--$100\times$ speedups over telescoping sampling and outperforming DP, sparse finite mixture, and $T$-sweep FM-ELBO baselines.
+A key practical requirement for mixture VI is robustness to over-specifying the truncation ceiling $T$ when $K_{\mathrm{true}}$ is unknown. Figure~\ref{fig:truncation_T} evaluates MFM-SVI, DP-SVI, and SFM-SVI ($e_0 = 0.01$) across $T \in \{15, 25, 40, 60, 80\}$ on \textsc{Pendigits} ($K_{\mathrm{true}} = 10$, 5 seeds; full numeric table in Table~\ref{tab:app_ablation_truncT}). Once $T$ provides adequate headroom ($T \ge 25$), MFM-SVI holds $\mathbb{E}[K_+]$ tightly within $10.2$--$13.2$ ($\mathrm{MAE} \le 3.2$) with stable ARI ($0.588$--$0.622$) even at $T = 8 K_{\mathrm{true}}$. By contrast, DP-SVI stays trapped at $5.6$--$6.4$ clusters, while SFM-SVI saturates at $15.0$ when $T = 15$ and drifts to $24.2$--$30.0$ clusters ($\mathrm{MAE} = 14.2$--$20.0$) for $T \ge 25$. Crucially, Figure~\ref{fig:truncation_T} (right) verifies the $\mathcal{O}(T)$ complexity of Section~\ref{sec:tied_sorting}: MFM-SVI scales linearly from $24.0\ist\text{s}$ at $T = 15$ to $147.2\ist\text{s}$ at $T = 80$, matching DP-SVI ($23.0\ist\text{s}$--$150.5\ist\text{s}$) and SFM-SVI ($23.5\ist\text{s}$--$145.1\ist\text{s}$) within $\pm 2.3\%$ at every truncation level.
 
-Several limitations point directly to ongoing extensions. First, component-family misspecification and fixed shared dispersion remain important boundaries: while Gaussian scale-mixture Student-$t$ augmentation resolves heavy-tailed skewness on \textsc{Soil}, raw continuous tabular datasets with severe discrete/clipped structure failed our oracle GMM screening gate (UCI Mice Protein and UCI Letter Recognition, $\mathrm{ARI} \approx 0.17$--$0.22$), and an exploratory Dirichlet--Multinomial SVI benchmark on overdispersed \textsc{PBMC FACS} single-cell raw UMI counts ($51{,}739$ cells, $200$ HVGs, $K_{\mathrm{true}} = 6$; Zheng et al., 2017) over-split all methods to $\mathbb{E}[K_+] = 20.6 \pm 4.4$ ($\mathrm{ARI} = 0.584$) due to library-size and transcriptional overdispersion (Appendix~\ref{app:diagnostics}). Furthermore, under a single shared spherical concentration $\kappa$, heterogeneous text topics (\textsc{DBPedia-14}) exhibit a trade-off between matching $K_{\mathrm{true}}$ ($\kappa = 37$) and maximizing topic separation (higher $\kappa$). Extending our exponential-family interface with component-specific learned concentration $\kappa_k$, learned Student-$t$ degrees of freedom $\nu_k$, conjugate Gamma--Poisson / negative binomial count laws, and variational split--merge moves with $N$-invariant hierarchical scale priors is a promising next step. Second, at small sample sizes reverse-KL mean-field optimization concentrates $q(K)$ around the posterior mode relative to MCMC, whereas at very large $N$ greedy K-means or random multi-scale initialization can still lock extra atoms unless paired with split--merge exploration.
+\begin{figure}[t]
+	\centering
+	\includegraphics[width=0.98\columnwidth]{figs/fig_truncation_T.pdf}
+	\vspace{-2mm}
+	\caption{Truncation-ceiling sensitivity on \textsc{Pendigits} ($K_{\mathrm{true}} = 10$, mean $\pm$ 1 SD across 5 seeds): held-out $\mathbb{E}[K_+]$ (left) and wall-clock runtime (right) across $T \in \{15, 25, 40, 60, 80\}$. Shared-Dirichlet MFM-SVI remains stable near $K_{\mathrm{true}}$ and matches the $\mathcal{O}(T)$ runtime of DP-SVI and SFM-SVI.}
+	\label{fig:truncation_T}
+	\vspace{-1mm}
+\end{figure}
+
+\subsection{Ablation: Dynamic Weight Scaling and Random Concentration}
+\label{sec:ablation_dyn_stat}
+
+Table~\ref{tab:main_ablation_dyn_stat} isolates the two core modeling choices of our framework---dynamic $\alpha_\eta / K$ scaling versus static $\gamma$ \citep{Miller2018} and linearized random $\alpha_\eta \sim \mathcal{G}(1, 0.3)$ versus fixed concentration---across five benchmarks (separate-Dirichlet CAVI on \textsc{Hetero8}, \textsc{Imbal6}, \textsc{Thyroid}, \textsc{Soil}-$t$; shared-Dirichlet SVI on \textsc{Pendigits}; full metrics in Table~\ref{tab:app_ablation_dyn_stat}, Appendix~\ref{app:ablation_dyn_stat}). Dynamic scaling decisively outperforms static MFM even when static $\gamma$ is learned via shifted linearization: on the skewed \textsc{Imbal6} benchmark ($\sim 19{:}1$ weight ratio), every dynamic variant achieves $80\%$ exact recovery ($K_+ = 6.29\text{--}6.30$, $\mathrm{BalAcc} = 0.979\text{--}0.984$), whereas canonical static MFM ($\gamma = 1$) drops to $20\%$ exact ($7.00$), $\gamma = 4$ collapses to $10\%$ exact ($7.50$, $\mathrm{ARI} = 0.694$), and learned static $\gamma$ drops to $30\%$ exact ($7.00$, $\mathrm{ARI} = 0.840$, $-10.2$ nats ELBO, $42\%$ slower). On \textsc{Hetero8}, learned static $\gamma$ and $\gamma = 4$ over-split to $K_+ = 8.60$ ($50\%$ and $40\%$ exact) as total Dirichlet mass $K\gamma$ grows linearly with $K$, and on \textsc{Pendigits}, proposed \texttt{dyn\_rand} attains the highest ELBO ($-79{,}942$, beating \texttt{stat\_rand} by $+247$ nats and $\gamma = 4$ by $+625$ nats). Moreover, \texttt{dyn\_rand} adapts $\hat{\alpha}_\eta$ automatically across a $5.6\times$ range ($2.80$ on \textsc{Imbal6}, $3.66$ on \textsc{Thyroid}, $8.92$ on \textsc{Soil}-$t$, $11.74$ on \textsc{Hetero8}, $15.70$ on \textsc{Pendigits}) with zero runtime overhead relative to fixed-$\alpha_\eta$ dynamic MFM, whereas a hand-tuned sparse static $\gamma = 0.05$ incurs a systematic ELBO loss on every benchmark and reduces \textsc{Thyroid} exactness ($100\% \to 90\%$).
+
+\begin{table}[t]
+\centering
+\caption{Controlled $2 \times 2$ ablation of dynamic ($\alpha_\eta/K$) vs.\ static ($\gamma$) scaling and random vs.\ fixed concentration (CAVI: separate-Dirichlet; SVI: shared-Dirichlet). Entries report $\mathbb{E}[K_+]$ (Exact\%) / ARI (with ELBO in parentheses for \textsc{Pendigits}).}
+\label{tab:main_ablation_dyn_stat}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+Benchmark ($K_{\mathrm{true}}$) & \texttt{dyn\_rand} (Proposed) & \texttt{dyn\_fix\_mean} ($\frac{10}{3}$) & \texttt{dyn\_fix\_1} ($1$) & \texttt{stat\_rand} & \texttt{stat\_fix\_1} (MH18) & \texttt{stat\_fix\_4} & \texttt{stat\_fix\_005} \\
+\midrule
+\textsc{Hetero8} ($8$, CAVI) & $8.10$ ($90\%$) / $\mathbf{0.988}$ & $\mathbf{8.00}$ ($\mathbf{100\%}$) / $\mathbf{0.988}$ & $7.90$ ($90\%$) / $0.974$ & $8.60$ ($50\%$) / $0.971$ & $8.10$ ($90\%$) / $\mathbf{0.988}$ & $8.60$ ($40\%$) / $0.975$ & $\mathbf{8.00}$ ($\mathbf{100\%}$) / $\mathbf{0.988}$ \\
+\textsc{Imbal6} ($6$, CAVI) & $\mathbf{6.30}$ ($\mathbf{80\%}$) / $0.916$ & $\mathbf{6.30}$ ($\mathbf{80\%}$) / $0.917$ & $\mathbf{6.29}$ ($\mathbf{80\%}$) / $\mathbf{0.942}$ & $7.00$ ($30\%$) / $0.840$ & $7.00$ ($20\%$) / $0.887$ & $7.50$ ($10\%$) / $0.694$ & $\mathbf{6.29}$ ($\mathbf{80\%}$) / $\mathbf{0.942}$ \\
+\textsc{Thyroid} ($3$, CAVI) & $\mathbf{3.00}$ ($\mathbf{100\%}$) / $\mathbf{0.878}$ & $\mathbf{3.00}$ ($\mathbf{100\%}$) / $\mathbf{0.878}$ & $3.10$ ($90\%$) / $0.876$ & $\mathbf{3.00}$ ($\mathbf{100\%}$) / $\mathbf{0.878}$ & $\mathbf{3.00}$ ($\mathbf{100\%}$) / $\mathbf{0.878}$ & $\mathbf{3.00}$ ($\mathbf{100\%}$) / $\mathbf{0.878}$ & $3.10$ ($90\%$) / $0.876$ \\
+\textsc{Soil}-$t$ ($6$, CAVI) & $5.70$ ($30\%$) / $0.606$ & $5.70$ ($30\%$) / $0.605$ & $\mathbf{5.60}$ ($\mathbf{40\%}$) / $\mathbf{0.608}$ & $5.90$ ($30\%$) / $0.602$ & $5.70$ ($30\%$) / $0.605$ & $5.90$ ($30\%$) / $0.602$ & $5.70$ ($30\%$) / $0.604$ \\
+\textsc{Pendigits} ($10$, SVI) & $11.60$ / $0.628$ ($\mathbf{-79942}$) & $11.60$ / $0.629$ ($-79948$) & $11.60$ / $0.628$ ($-79958$) & $11.40$ / $\mathbf{0.632}$ ($-80188$) & $11.60$ / $0.626$ ($-79980$) & $11.60$ / $0.606$ ($-80567$) & $11.60$ / $0.628$ ($-79962$) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Conclusion}
 
 % Acknowledgements should only appear in the accepted version.
 % Uncomment the section below when switching to \usepackage[accepted]{icml2027}.
@@ -2254,19 +2122,20 @@ Algorithms~\ref{alg:cavi} and~\ref{alg:svi} summarize the full-batch CAVI proced
 \end{algorithm}
 
 %=====================================================================
+%=====================================================================
 \section{Experimental Details, Hyperparameters, and Extended Results}
 \label{app:exp_details}
 
-This appendix documents the exact model specifications, data-generating processes (DGPs), preprocessing pipelines, hyperparameters, full multi-trial summary tables, and diagnostic analyses supporting Sections~\ref{sec:sims} and~\ref{sec:svi_exp}.
+This appendix documents the exact component families, priors, datasets, zero-leakage preprocessing pipelines, hyperparameters, complete multi-trial tables (including both $e_0 = 0.01$ and $e_0 = 1.0$ SFM baselines and FM-ELBO), controlled ablations, hyperprior and vMF geometry diagnostics, and failure-mode analyses supporting Sections~\ref{sec:svi}--\ref{sec:svi_exp}. Throughout, all CAVI benchmarks use the exact separate-Dirichlet formulation (\texttt{\_CAVIMFMCore}, Section~\ref{sec:vi}), while all SVI benchmarks use the linear-time shared-Dirichlet formulation (\texttt{\_TiedMFMCore}, Section~\ref{sec:tied_sorting}) with periodic atom sorting.
 
 \subsection{Component Families, Priors, and Baseline Specifications}
 \label{app:models_priors}
 
-\paragraph{Prior on $K$ and concentration $\alpha_\eta$.}
-Following \citet{SFS2021}, all dynamic MFM variants place a truncated shifted beta-negative-binomial prior on the number of components, $K - 1 \sim \mathrm{BNB}(1, 4, 3)$ restricted to $K \in \{1, \ldots, T\}$, and a gamma hyperprior $\alpha_\eta \sim \mathcal{G}(a_0, b_0)$ on the total Dirichlet mass. The truncated Dirichlet process baselines ({DP-CAVI}, {DP-SVI}; \citealt{Blei2006}) use an identical truncation level $T$ and matched gamma concentration hyperprior $\alpha_{\mathrm{DP}} \sim \mathcal{G}(s_1, s_2)$ with $(s_1, s_2) = (a_0, b_0)$. The overfitted sparse finite mixture baselines ({SFM-CAVI}, {SFM-SVI}; \citealt{Rousseau2011, MW2016, Fruehwirth2019}) fix a symmetric Dirichlet weight prior $\bm{\eta} \sim \mathcal{D}_T(e_0, \ldots, e_0)$ (total mass $\alpha_0 = e_0 T$) at both a sparse value ($e_0 = 0.01$) and a uniform value ($e_0 = 1.0$). The {FM-ELBO} baseline \citep{Cherief-Abdellatif2019} fits an independent finite-mixture VI model (CAVI in Section~\ref{sec:sims}, SVI in Section~\ref{sec:svi_exp}) with uniform weights $\bm{\eta} \sim \mathcal{D}_k(1, \ldots, 1)$ for every candidate $k \in \{1, \ldots, T\}$ using identical restarts and optimization settings, and selects $\hat{K} = \arg\max_{k \in \{1,\ldots,T\}} \{\log p(K = k) + \mathrm{ELBO}_k\}$ under the same truncated $\mathrm{BNB}(1, 4, 3)$ prior on $K - 1$ (evaluated strictly on training data; on \textsc{DBPedia-14}, $\mathrm{ELBO}_k$ is computed on a fixed stratified $50{,}000$-point training subset for tractability).
+\paragraph{Prior on $K$, concentration $\alpha_\eta$, and baselines.}
+Following \citet{SFS2021}, all dynamic MFM variants place a truncated shifted beta-negative-binomial prior on the number of components, $K - 1 \sim \mathrm{BNB}(1, 4, 3)$ restricted to $K \in \{1, \ldots, T\}$, and a gamma hyperprior $\alpha_\eta \sim \mathcal{G}(a_0, b_0)$ with $(a_0, b_0) = (1.0, 0.3)$ on the total Dirichlet mass. The truncated Dirichlet process baselines ({DP-CAVI}, {DP-SVI}; \citealt{Blei2006}) use an identical truncation level $T$ and matched gamma hyperprior $\alpha_{\mathrm{DP}} \sim \mathcal{G}(a_0, b_0)$. The overfitted sparse finite mixture baselines ({SFM-CAVI}, {SFM-SVI}; \citealt{Rousseau2011, MW2016, Fruehwirth2019}) fix a symmetric Dirichlet weight prior $\bm{\eta} \sim \mathcal{D}_T(e_0, \ldots, e_0)$ (total mass $\alpha_0 = e_0 T$) at both a sparse setting ($e_0 = 0.01$, reported in the main text) and a uniform setting ($e_0 = 1.0$, reported in Tables~\ref{tab:app_cavi_full} and~\ref{tab:app_svi_full}). The exhaustive model-selection baseline ({FM-ELBO}; \citealt{Cherief-Abdellatif2019}) fits an independent $k$-component finite mixture with $\mathcal{D}_k(1.0)$ weights for every $k = 1, \ldots, T$ using identical atom priors, restarts, and optimization budgets, and selects $\hat{k} = \arg\max_{k} \{\log p_T(k) + \mathcal{L}_k\}$, inducing an approximate posterior $q_{\mathrm{FM}}(K = k) \propto p_T(k) \exp(\mathcal{L}_k)$.
 
-\paragraph{Gaussian mixtures with hierarchical precision hyperprior.}
-For \textsc{Hetero8}, \textsc{Thyroid}, \textsc{CIFAR-10}, \textsc{Pendigits}, and \textsc{DBPedia-14}, all methods share the independent normal--Wishart component prior of \citet{SFS2021}:
+\paragraph{Gaussian and Student-$t$ mixtures with hierarchical precision hyperprior.}
+For \textsc{Hetero8}, \textsc{Thyroid}, and \textsc{Pendigits}, all methods share the independent normal--Wishart component prior of \citet{SFS2021}:
 \begin{align}
     \bm{\mu}_k &\stackrel{\mathrm{i.i.d.}}{\sim} \mathcal{N}(\bm{m}_0, \bm{B}_{0,\mu}), \qquad
     \bm{\Lambda}_k \mid \bm{\Psi} \stackrel{\mathrm{i.i.d.}}{\sim} \mathcal{W}(\nu_0, \bm{\Psi}^{-1}), \qquad
@@ -2277,43 +2146,23 @@ where $\bm{m}_0 = \mathrm{median}(\bm{y}_{1:N})$ and $\bm{B}_{0,\mu} = \mathrm{d
     \bm{G}_0 = \left(\frac{s_G\, g_0}{c_0}\right)\mathrm{diag}(\bm{R}_0^{-2}).
     \label{eq:app_G0}
 \end{equation}
-Here $s_G = 100$ recovers the default hyperprior of \citet{SFS2021}, while smaller $s_G$ relaxes the precision shrinkage to accommodate broader within-cluster covariance scales ($s_G = 20$ on \textsc{Hetero8}, $s_G = 12$ on \textsc{Thyroid}, $s_G = 100/48 \approx 2.08$ on \textsc{CIFAR-10}, $s_G = 100/20 = 5.0$ on \textsc{Pendigits}, and $s_G = 100/72 \approx 1.39$ on \textsc{DBPedia-14}).\footnote{In the accompanying codebase, \texttt{run\_all\_cavi\_benchmarks.py} parameterizes \eqref{eq:app_G0} directly via \texttt{sF} $= s_G$, whereas \texttt{run\_all\_svi\_benchmarks.py} uses the inverse-scale convention \texttt{sF} $= 100 / s_G$ (so \texttt{sF} $= 48$ on \textsc{CIFAR-10}, \texttt{sF} $= 20$ on \textsc{Pendigits}, and \texttt{sF} $= 72$ on \textsc{DBPedia-14}).}
+Here $s_G = 100$ recovers the default hyperprior of \citet{SFS2021}, while smaller $s_G$ relaxes precision shrinkage to accommodate broader within-cluster covariance scales ($s_G = 20$ on \textsc{Hetero8}, $s_G = 12$ on \textsc{Thyroid}, and $s_G = 5.0$ on \textsc{Pendigits}; sensitivity across $s_G \in [2, 100]$ is analyzed in Appendix~\ref{app:sg_sensitivity}). For \textsc{Soil}, we employ the scale-mixture-of-Gaussians representation of multivariate Student-$t$ components with $\nu = 6$ degrees of freedom, introducing per-observation gamma scale latents $u_{n,k} \sim \mathcal{G}(\nu/2, \nu/2)$ so that $\bm{y}_n \mid (S_n = k, u_{n,k}) \sim \mathcal{N}\big(\bm{\mu}_k, (u_{n,k}\bm{\Lambda}_k)^{-1}\big)$ under the same hierarchical precision hyperprior ($s_G = 6.0$).
 
-\paragraph{Heavy-tailed Student-$t$ mixtures via Gaussian scale-mixture augmentation.}
-For the heavy-tailed \textsc{Soil} CAVI benchmark, each component is a multivariate Student-$t$ distribution with fixed degrees of freedom $\nu > 2$ ($\nu = 6$), rendered conditionally conjugate by introducing a per-observation latent scale variable $u_n > 0$:
-\begin{align}
-    \bm{y}_n \mid S_n = k, u_n &\sim \mathcal{N}\!\bigl(\bm{\mu}_k,\; (u_n \bm{\Lambda}_k)^{-1}\bigr), \qquad
-    u_n \mid S_n = k \sim \mathcal{G}\!\left(\frac{\nu}{2},\; \frac{\nu}{2}\right),
-\end{align}
-paired with the identical independent normal--Wishart prior and Wishart precision hyperprior $\bm{\Psi}$ in \eqref{eq:app_G0} ($s_G = 6$). Marginalizing $u_n$ recovers the exact multivariate $t_\nu(\bm{\mu}_k, \bm{\Lambda}_k^{-1})$ likelihood. Under the structured mean-field factor $q(u_n \mid S_n = k)$, the optimal local scale factor is closed-form gamma,
-\begin{equation}
-    q^*(u_n \mid S_n = k) = \mathcal{G}\!\left(\frac{\nu + p}{2},\; \frac{\nu + \Delta_{nk}}{2}\right), \qquad
-    \mathbb{E}_q[u_{nk}] = \frac{\nu + p}{\nu + \Delta_{nk}},
-\end{equation}
-where $\Delta_{nk} = \mathbb{E}_q[(\bm{y}_n - \bm{\mu}_k)^\T \bm{\Lambda}_k (\bm{y}_n - \bm{\mu}_k)]$. Substituting $q^*(u_n \mid S_n = k)$ analytically into the ELBO cancels the $u$-entropy and $\log u$ terms, collapsing the expected local log-likelihood contribution to
-\begin{equation}
-    L_{nk} = \frac{1}{2}\mathbb{E}_q[\log|\bm{\Lambda}_k|] - \frac{p}{2}\log(\pi\nu) + \log\Gamma\!\left(\frac{\nu + p}{2}\right) - \log\Gamma\!\left(\frac{\nu}{2}\right) - \frac{\nu + p}{2}\log\!\left(1 + \frac{\Delta_{nk}}{\nu}\right).
-\end{equation}
-In the atom coordinate updates, location and scatter sufficient statistics are weighted by $w_{nk} = r_{nk}\,\mathbb{E}_q[u_{nk}]$ (smoothly down-weighting outlying observations without excluding them), whereas the Wishart degrees of freedom increment by the unweighted responsibility counts $\hat{\nu}_k = \nu_0 + \sum_n r_{nk}$. All competing methods on \textsc{Soil} (shared and separate MFM-CAVI, DP-CAVI, SFM-CAVI, and FM-ELBO) share this exact component family and hyperprior.
+\paragraph{Spherical von Mises--Fisher (vMF) family.}
+For high-dimensional $\ell_2$-normalized embeddings $\bm{y}_n \in \mathbb{S}^{p-1}$ (\textsc{CIFAR-10}, \textsc{DBPedia-14}, $p = 768$), components follow $f(\bm{y}_n \midd \bm{\mu}_k; \kappa) = C_p(\kappa) \exp(\kappa \ist \bm{\mu}_k^{\mathsf{T}} \bm{y}_n)$ with fixed concentration $\kappa > 0$, normalizing constant $C_p(\kappa) = \kappa^{p/2 - 1} / \big((2\pi)^{p/2} I_{p/2 - 1}(\kappa)\big)$, and conjugate vMF base prior $\bm{\mu}_k \sim \mathrm{vMF}(\bm{m}_0, \kappa_0)$ (uniform on $\mathbb{S}^{p-1}$ when $\kappa_0 = 0$). The variational atom factor is $q(\bm{\mu}_k) = \mathrm{vMF}(\hat{\bm{m}}_k, \hat{c}_k)$ with natural parameter $\hat{\bm{\tau}}_k = \kappa_0 \bm{m}_0 + \kappa \ist \bm{t}'_k$, $\hat{c}_k = \|\hat{\bm{\tau}}_k\|_2$, $\hat{\bm{m}}_k = \hat{\bm{\tau}}_k / \hat{c}_k$, and expected mean direction $\mathbb{E}_q[\bm{\mu}_k] = A_p(\hat{c}_k) \hat{\bm{m}}_k$, where $A_p(c) = I_{p/2}(c) / I_{p/2 - 1}(c)$. To prevent floating-point overflow in $p = 768$, $\log I_{v}(x)$ and $A_p(c)$ are evaluated using Olver's uniform asymptotic expansion (DLMF 10.41.3).
 
-\paragraph{Categorical LCA family.}
-For \textsc{Fear} and \textsc{Zoo} (categorical latent class analysis), each observation has $J$ discrete attributes with category counts $d_j$ and independent symmetric Dirichlet priors $\bm{\theta}_{k,j} \sim \mathcal{D}_{d_j}(a_{\mathrm{dir},0}, \ldots, a_{\mathrm{dir},0})$ with $a_{\mathrm{dir},0} = 1.0$: $(d_1, d_2, d_3) = (3, 3, 4)$ on \textsc{Fear} ($10$ total levels) and $(2,\ldots,2,6,2,2,2)$ on \textsc{Zoo} ($J = 16$, $36$ total levels).
-
-\paragraph{Dirichlet--Multinomial count family.}
-For \textsc{20 Newsgroups} ($V = 2{,}000$ vocabulary terms), each document count vector $\bm{y}_n \in \mathbb{N}_0^V$ with length $L_n = \sum_{v=1}^{V} y_{n,v}$ is modeled conditionally as $\bm{y}_n \mid S_n = k, \bm{\theta}_k \sim \mathrm{Multinomial}(L_n, \bm{\theta}_k)$ under a conjugate symmetric Dirichlet prior $\bm{\theta}_k \sim \mathcal{D}_V(a_{\mathrm{dir},0}, \ldots, a_{\mathrm{dir},0})$ with $a_{\mathrm{dir},0} = 1.0$. Because the sufficient statistic $\bm{t}(\bm{y}_n) = \bm{y}_n$ is sparse, mini-batch sufficient-statistic sums are accumulated natively in CSR sparse format in $\mathcal{O}(\mathrm{nnz}(\bm{Y}_{\mathcal{B}}) T)$ time without densifying $(B \times V)$ matrices.
-
-\paragraph{Von Mises--Fisher spherical family.}
-For full $p = 768$-dimensional L2-normalized neural embeddings on the unit hypersphere $\mathbb{S}^{p-1}$ (\textsc{CIFAR-10} DINOv2 CLS and \textsc{DBPedia-14} BGE-base CLS in Appendix~\ref{app:vmf_exp}), each observation follows $f(\bm{y}_n \mid \bm{\mu}_k; \kappa) = C_p(\kappa)\exp(\kappa\,\bm{\mu}_k^\top \bm{y}_n)$ with known dispersion-controlling concentration $\kappa > 0$ ($\kappa = 20$ on \textsc{CIFAR-10}, $\kappa = 37$ on \textsc{DBPedia-14}), normalizing constant $C_p(\kappa) = \kappa^{p/2 - 1} / ((2\pi)^{p/2} I_{p/2 - 1}(\kappa))$, and uniform conjugate prior $\bm{\mu}_k \sim \mathrm{vMF}(\bm{m}_0, \kappa_0 = 0)$ on $\mathbb{S}^{p-1}$. The variational factor $q(\bm{\mu}_k) = \mathrm{vMF}(\hat{\bm{m}}_k, \hat{c}_k)$ has closed-form updates $\bm{\tau}_k = \kappa\,\bm{s}_k$ ($\bm{s}_k = \sum_n w_{n,k}\bm{y}_n$), $\hat{c}_k = \|\bm{\tau}_k\|_2$, $\hat{\bm{m}}_k = \bm{\tau}_k/\hat{c}_k$, expected natural parameter $\mathbb{E}_q[\bm{\mu}_k] = A_p(\hat{c}_k)\hat{\bm{m}}_k$ with $A_p(c) = I_{p/2}(c)/I_{p/2-1}(c)$, and exact KL $\hat{c}_k A_p(\hat{c}_k) + \log C_p(\hat{c}_k) - \log C_p(0)$. To prevent overflow/underflow in $I_\nu$ at order $\nu = p/2 - 1 = 383$, $\log I_\nu(\cdot)$ is evaluated via Olver's four-term uniform asymptotic expansion, and embeddings remain stored in native \texttt{float16}/\texttt{float32} arrays using chunked matrix products.
+\paragraph{Dirichlet--categorical and sparse Dirichlet--multinomial families.}
+For \textsc{Fear} (latent class analysis), each observation comprises $J = 3$ categorical variables with category counts $(d_1, d_2, d_3) = (3, 3, 4)$ and independent symmetric Dirichlet priors $\bm{\theta}_{k,j} \sim \mathcal{D}_{d_j}(a_{\mathrm{dir},0}, \ldots, a_{\mathrm{dir},0})$ ($a_{\mathrm{dir},0} = 1.0$). For \textsc{PBMC-8} (single-cell UMI counts), each cell's sparse count vector $\bm{y}_n \in \mathbb{R}_{\ge 0}^{V}$ with library size $L_n = \sum_{v=1}^{V} y_{n,v}$ follows $\mathrm{Multinomial}(L_n, \bm{\theta}_k)$ with sparse conjugate prior $\bm{\theta}_k \sim \mathcal{D}_V(a_{\mathrm{dir},0}, \ldots, a_{\mathrm{dir},0})$ ($a_{\mathrm{dir},0} = 0.1$) and log-base measure $\log h(\bm{y}_n) = \log \Gamma(L_n + 1) - \sum_{v=1}^{V} \log \Gamma(y_{n,v} + 1)$, evaluated natively in compressed sparse row (CSR) format.
 
 \paragraph{Telescoping sampler (TS) settings.}
-In Section~\ref{sec:sims} and Appendix~\ref{app:fear_exp}, the reference R telescoping sampler \citep{SFS2021} is run for $15{,}000$ MCMC iterations with $20\%$ burn-in ($12{,}000$ retained draws; thinning factor $5$ on \textsc{Fear}) across $5$ independent trials per benchmark. To ensure that CAVI and MCMC target the exact same posterior distribution, the R sampler is supplied with the identical hierarchical scale $s_G$ in \eqref{eq:app_G0} ($s_G = 20$ on \textsc{Hetero8}, $s_G = 12$ on \textsc{Thyroid}) and identical $a_{\mathrm{dir},0} = 1.0$ on \textsc{Zoo} and \textsc{Fear}. On \textsc{Hetero8}, TS component means are initialized via $k$-means so that the chain mixes cleanly across all $8$ spatial grid modes within $15{,}000$ sweeps. Because \citet{SFS2021}'s R sampler targets Gaussian and categorical families and does not include Student-$t$ scale-mixture atoms, TS is omitted on the heavy-tailed \textsc{Soil} CAVI benchmark.
+In Section~\ref{sec:sims}, the reference R telescoping sampler \citep{SFS2021} is run for $15{,}000$ MCMC sweeps with $20\%$ burn-in ($12{,}000$ retained draws; thinning factor $5$ on \textsc{Fear}) across $5$ independent trials per benchmark, using the identical hierarchical scale $s_G$ in \eqref{eq:app_G0} ($s_G = 20$ on \textsc{Hetero8}, $s_G = 12$ on \textsc{Thyroid}) so that CAVI and MCMC target the exact same posterior. On \textsc{Hetero8}, TS means are initialized via $k$-means to ensure mixing across all $8$ spatial modes within $15{,}000$ sweeps.
 
-\subsection{Datasets, Data-Generating Processes, and Hyperparameters}
+\subsection{Datasets, Preprocessing Pipelines, and Hyperparameters}
 \label{app:datasets_hparams}
 
 \paragraph{CAVI benchmarks.}
-\begin{itemize}[leftmargin=*]
-    \item \textsc{Hetero8} ($N = 500$, $p = 4$, $K_{\mathrm{true}} = 8$): An equal-weight Gaussian mixture ($\eta_k = 1/8$) extending the $4 \times 2$ grid design of \citet{SFS2021}. Component means sit on the $4 \times 2$ grid $\{0, 5.5, 11.0, 16.5\} \times \{0, 5.5\}$ in coordinates $(1, 2)$ and at $(0, 0)$ in coordinates $(3, 4)$. Coordinates $(3, 4)$ are independent $\mathcal{N}(\bm{0}, \bm{I}_2)$ noise dimensions, while the leading $2 \times 2$ covariance blocks alternate between compact near-spherical clusters and elongated correlated ellipses:
+\begin{itemize}[leftmargin=*, itemsep=2pt]
+    \item \textsc{Hetero8} ($N = 500$, $p = 4$, $K_{\mathrm{true}} = 8$): Equal-weight Gaussian mixture ($\eta_k = 1/8$) extending the $4 \times 2$ grid design of \citet{SFS2021}. Component means lie on $\{0, 5.5, 11.0, 16.5\} \times \{0, 5.5\}$ in coordinates $(1, 2)$ and at $(0, 0)$ in noise coordinates $(3, 4) \sim \mathcal{N}(\bm{0}, \mathbf{I}_2)$, while the leading $2 \times 2$ covariance blocks alternate between compact near-spherical clusters and elongated correlated ellipses:
     \begin{align*}
         \bm{\Sigma}_{1,1:2} &= \begin{pmatrix} 0.35 & 0.00 \\ 0.00 & 0.35 \end{pmatrix}, &
         \bm{\Sigma}_{2,1:2} &= \begin{pmatrix} 2.20 & 1.10 \\ 1.10 & 1.40 \end{pmatrix}, &
@@ -2324,46 +2173,40 @@ In Section~\ref{sec:sims} and Appendix~\ref{app:fear_exp}, the reference R teles
         \bm{\Sigma}_{7,1:2} &= \begin{pmatrix} 1.90 & -0.90 \\ -0.90 & 1.40 \end{pmatrix}, &
         \bm{\Sigma}_{8,1:2} &= \begin{pmatrix} 0.40 & 0.00 \\ 0.00 & 0.40 \end{pmatrix}.
     \end{align*}
-    Ten independent datasets are generated across trials (seeds $12345 + 100\,t$).
-    \item \textsc{Thyroid} ($N = 215$, $p = 5$, $K_{\mathrm{true}} = 3$): Raw \texttt{mclust::thyroid} clinical measurements (RT3U, T4, T3, TSH, DTSH) with three diagnosis labels (normal, hyperthyroid, hypothyroid), matching \citet[Section~6.3]{SFS2021}.
-    \item \textsc{Zoo} ($N = 101$, $J = 16$, $36$ total levels, $K_{\mathrm{true}} = 7$): UCI Zoo animal taxonomy dataset (Forsyth, 1990) comprising $15$ binary morphological attributes and $1$ six-level leg count across $7$ imbalanced taxonomic classes (sizes $41, 20, 13, 10, 8, 5, 4$).
-    \item \textsc{Soil} ($N = 2{,}000$ fit on \texttt{sat.tst}, $N_{\mathrm{held}} = 4{,}435$ held-out on \texttt{sat.trn}, $p = 4$, $K_{\mathrm{true}} = 6$): UCI Statlog Landsat Satellite dataset using the four central-pixel MSS spectral bands (columns $16$--$19$ of the $3 \times 3$ pixel neighborhood) corresponding directly to the central-pixel soil label across $6$ land-cover classes (Red Soil, Cotton Crop, Grey Soil, Damp Grey Soil, Soil with Vegetation Stubble, and Very Damp Grey Soil). Features are z-score standardized strictly on \texttt{sat.tst} before transforming \texttt{sat.trn}. All methods use independent Student-$t$ atoms ($\nu = 6$, $s_G = 6$) with multiscale random initialization (\texttt{multiscale\_random}, $15$ restarts, $\text{max\_iter} = 400$, $\text{tol} = 10^{-5}$).
-    \item \textsc{Fear} (Appendix~\ref{app:fear_exp}; $N = 93$, $J = 3$, categories $(3, 3, 4)$, $K_{\mathrm{true}} = 2$): Temperament ratings of $93$ infants from Stern et al.\ (1994), analyzed as a two-class latent class model in \citet[Section~6.3]{SFS2021}.
+    Ten independent datasets are generated across trials (seeds $12345 + 100\ist t$).
+    \item \textsc{Thyroid} ($N = 215$, $p = 5$, $K_{\mathrm{true}} = 3$): Raw \texttt{mclust::thyroid} clinical measurements (RT3U, T4, T3, TSH, DTSH) across three diagnosis classes, matching \citet[Section~6.3]{SFS2021}.
+    \item \textsc{Fear} ($N = 93$, $J = 3$, categories $(3, 3, 4)$, $K_{\mathrm{true}} = 2$): Infant temperament ratings from \citet{Stern1994}, matching \citet[Section~6.3]{SFS2021}.
+    \item \textsc{Soil} ($N = 2{,}000$, $p = 4$, $K_{\mathrm{true}} = 6$): Test split of the UCI Statlog Landsat Satellite dataset ($36$ spectral bands), using the four standardized central-pixel bands modeled with heavy-tailed Student-$t$ ($\nu = 6$) components and random initialization across $15$ restarts.
 \end{itemize}
 
 \paragraph{SVI benchmarks.}
-\begin{itemize}[leftmargin=*]
-    \item \textsc{CIFAR-10} ($N = 50{,}000$ train, $10{,}000$ test, $p = 16$, $K_{\mathrm{true}} = 10$): Frozen DINOv2 image embeddings of the 10-class CIFAR-10 dataset projected onto their top $16$ principal components (fitted on the training split). All methods use multiscale random initialization (\texttt{multiscale\_random}, drawing the initial active-atom count randomly across scales per restart) on $4{,}000$-point training subsamples, with restart ELBO evaluated on $10{,}000$-point training subsamples and all metrics evaluated on the $10{,}000$-point test split.
-    \item \textsc{Pendigits} ($N = 9{,}492$ train, $1{,}500$ held-out test, $p = 10$, $K_{\mathrm{true}} = 10$): Full UCI Pen-Based Handwritten Digits pool ($10{,}992$ observations across digits $0$--$9$). For each of the $10$ seeds, $150$ examples per digit are randomly held out; standardization and $10$-dimensional PCA are fitted strictly on the $9{,}492$-point training split and then applied to the held-out split to avoid data leakage. Metrics ($\mathbb{E}[K_+]$, ARI, AMI, and NMI) are evaluated on the held-out set.
-    \item \textsc{DBPedia-14} ($N = 560{,}000$ train, $70{,}000$ test, $p = 20$, $K_{\mathrm{true}} = 14$): Frozen L2-normalized BGE-base text embeddings of the 14-class DBPedia ontology corpus projected onto their top $20$ principal components. All methods use multiscale random initialization on $5{,}000$-point training subsamples with restart ELBO evaluated on $15{,}000$-point training subsamples; $\mathbb{E}[K_+]$ is evaluated on a stratified $10{,}000$-point test subset, and ARI, AMI, and NMI are computed across the full $70{,}000$-point test set.
-    \item \textsc{20 Newsgroups} ($N = 10{,}944$ train, $7{,}252$ test, $V = 2{,}000$, $K_{\mathrm{true}} = 20$): Standard train/test split of the 20 Newsgroups corpus (Lang, 1995) after stripping headers, footers, and quoted replies, filtering to the top $V = 2{,}000$ unigram tokens (\texttt{min\_df=5}, \texttt{max\_df=0.5}), and removing empty documents. All methods use Dirichlet--Multinomial atoms ($a_{\mathrm{dir},0} = 1.0$) with \texttt{multiscale\_random} initialization ($8$ restarts on $4{,}000$-document subsamples); {FM-ELBO} is omitted at $T = 60$.
-    \item Full-dimensional spherical variants (\textsc{CIFAR-10 vMF-768} and \textsc{DBPedia-14 vMF-768}, Appendix~\ref{app:vmf_exp}): Identical $50\text{k}/10\text{k}$ (\textsc{CIFAR-10}) and $560\text{k}/70\text{k}$ (\textsc{DBPedia-14}) splits, seed sets ($42$--$51$), truncations $T \in \{40, 50\}$, initialization subsamples, and SVI schedules as their PCA counterparts, using full L2-normalized $p = 768$ CLS embeddings directly with vMF atoms ($\kappa = 20$ and $\kappa = 37$).
+\begin{itemize}[leftmargin=*, itemsep=2pt]
+    \item \textsc{CIFAR-10} ($N = 50{,}000$ train / $10{,}000$ test, $p = 768$, $K_{\mathrm{true}} = 10$): Frozen DINOv2 ViT-B/14 CLS embeddings. To remove global directional bias \citep{Oquab2023}, the training mean $\bar{\bm{x}}_{\mathrm{tr}}$ is subtracted from both splits prior to $\ell_2$ normalization onto $\mathbb{S}^{767}$, and spherical vMF components ($\kappa = 12$) are fitted across 10 seeds (seeds $42$--$51$).
+    \item \textsc{Pendigits} ($N = 9{,}492$ train / $1{,}500$ held-out test, $p = 10$, $K_{\mathrm{true}} = 10$): Full UCI Pen-Based Handwritten Digits pool ($10{,}992$ examples across digits $0$--$9$). For each of the 10 seeds ($0$--$9$), $150$ examples per digit are randomly held out; feature standardization and 10-dimensional PCA are fitted strictly on the $9{,}492$-point training split before transforming the held-out split.
+    \item \textsc{DBPedia-14} ($N = 560{,}000$ train / $70{,}000$ test, $p = 768$, $K_{\mathrm{true}} = 14$): Frozen BGE-base-en-v1.5 CLS text embeddings over 14 Wikipedia ontology classes \citep{Zhang2015, Xiao2023}, training-split mean-centered and $\ell_2$-normalized onto $\mathbb{S}^{767}$, modeled with spherical vMF components ($\kappa = 12$). Held-out $\mathbb{E}[K_+]$ and predictive log-likelihood are evaluated on a stratified $10{,}000$-point test subset, while ARI and AMI are evaluated on all $70{,}000$ test documents.
+    \item \textsc{PBMC-8} ($N = 3{,}195$ train / $799$ held-out test, $V = 1{,}000$, $K_{\mathrm{true}} = 8$): The canonical \texttt{Zhengmix8eq} single-cell RNA-seq benchmark \citep{Duo2018} comprising $3{,}994$ FACS-sorted human PBMC cells across eight equal-sized populations ($15{,}716$ genes). For each seed ($42$--$51$), we form a stratified 80/20 split, select the top $V = 1{,}000$ informative genes strictly on the training split via exact sparse Binomial deviance \citep{Townes2019}, and apply median library-size normalization $\tilde{\bm{y}}_n = (\bar{L}_{\mathrm{tr}} / L_n)\ist \bm{y}_n$ using the training-split median $\bar{L}_{\mathrm{tr}}$ ($\approx 1{,}067$ UMIs).
 \end{itemize}
 
-Table~\ref{tab:app_hparams} consolidates every hyperparameter and optimization setting used across all benchmarks.
+Table~\ref{tab:app_hparams} summarizes all model, prior, and optimization hyperparameters across the eight benchmarks.
 
 \begin{table}[h!]
 \centering
-\caption{Complete hyperparameter and optimization settings for all CAVI (top) and SVI (bottom) benchmarks, including the full-dimensional spherical vMF runs (bottom two rows). All MFM runs enable periodic atom sorting (\texttt{sort\_atoms=True}) and use the $\mathrm{BNB}(1, 4, 3)$ prior on $K - 1$. For SVI, $I_{\max}$ denotes total mini-batch iterations, $B$ mini-batch size, and $(\tau_0, \kappa_0)$ the step-size schedule $\epsilon_i = (\tau_0 + i)^{-\kappa_0}$.}
+\caption{Complete hyperparameter and optimization settings for all CAVI (top) and SVI (bottom) benchmarks. All MFM runs use the $\mathrm{BNB}(1, 4, 3)$ prior on $K - 1$, $(a_0, b_0) = (1.0, 0.3)$, and periodic atom sorting (\texttt{sort\_atoms=True}). For SVI, $B$ denotes mini-batch size, $I_{\max}$ total iterations, and $(\tau_0, \kappa_0) = (2.0, 0.55)$ the step-size schedule $\epsilon_i = (\tau_0 + i)^{-\kappa_0}$.}
 \label{tab:app_hparams}
 \resizebox{\linewidth}{!}{%
-\begin{tabular}{lcccccccccc}
+\begin{tabular}{lccccccccc}
 \toprule
-Benchmark & $N$ ($N_{\mathrm{test}}$) & $p$ & $K_{\mathrm{true}}$ & Atom Family & Prior Scale & $T$ & MFM Variant & $(a_0, b_0)$ & Init (Restarts) & SVI $(B, I_{\max}, \tau_0, \kappa_0)$ \\
+Benchmark & $N$ ($N_{\mathrm{test}}$) & Dim.\ & $K_{\mathrm{true}}$ & Atom Family & Prior / Scale & $T$ & MFM Variant & Init (Restarts) & Optimization $(B, I_{\max})$ \\
 \midrule
-\textsc{Hetero8} & $500$ & $4$ & $8$ & Indep.\ NW & $s_G = 20$ & $25$ & Shared-Dirichlet & $(1.0, 0.3)$ & $k$-means ($5$) & Full-batch CAVI \\
-\textsc{Thyroid} & $215$ & $5$ & $3$ & Indep.\ NW & $s_G = 12$ & $20$ & Separate-Dirichlet & $(1.0, 0.3)$ & $k$-means ($10$) & Full-batch CAVI \\
-\textsc{Zoo} & $101$ & $(2^{15},6)$ & $7$ & Dir.--Cat. & $a_{\mathrm{dir},0} = 1.0$ & $20$ & Separate-Dirichlet & $(1.0, 0.3)$ & $k$-means ($10$) & Full-batch CAVI \\
-\textsc{Soil} & $2{,}000$ ($4{,}435$) & $4$ & $6$ & Indep.\ $t$ ($\nu = 6$) & $s_G = 6$ & $20$ & Shared / Separate & $(1.0, 0.3)$ & Multiscale rand.\ ($15$) & Full-batch CAVI \\
-\textsc{Fear} (App.~\ref{app:fear_exp}) & $93$ & $(3,3,4)$ & $2$ & Dir.--Cat. & $a_{\mathrm{dir},0} = 1.0$ & $20$ & Separate-Dirichlet & $(1.0, 0.3)$ & Random ($3$) & Full-batch CAVI \\
+\textsc{Hetero8} & $500$ & $4$ & $8$ & Indep.\ NW & $s_G = 20$ & $25$ & Separate-Dirichlet & $k$-means ($5$) & Full-batch CAVI ($I_{\max} = 500$) \\
+\textsc{Thyroid} & $215$ & $5$ & $3$ & Indep.\ NW & $s_G = 12$ & $20$ & Separate-Dirichlet & $k$-means ($10$) & Full-batch CAVI ($I_{\max} = 500$) \\
+\textsc{Fear} & $93$ & $(3,3,4)$ & $2$ & Dir.--Cat. & $a_{\mathrm{dir},0} = 1.0$ & $20$ & Separate-Dirichlet & Random ($3$) & Full-batch CAVI ($I_{\max} = 500$) \\
+\textsc{Soil} & $2{,}000$ & $4$ & $6$ & Student-$t$ ($\nu = 6$) & $s_G = 6.0$ & $20$ & Separate-Dirichlet & Random ($15$) & Full-batch CAVI ($I_{\max} = 400$) \\
 \midrule
-\textsc{CIFAR-10} & $50{,}000$ ($10{,}000$) & $16$ & $10$ & Indep.\ NW & $s_G = 100/48$ & $40$ & Shared-Dirichlet & $(1.0, 0.3)$ & Multiscale rand.\ ($8$) & $(1024, 250, 2.0, 0.55)$ \\
-\textsc{Pendigits} & $9{,}492$ ($1{,}500$) & $10$ & $10$ & Indep.\ NW & $s_G = 5.0$ & $35$ & Shared-Dirichlet & $(1.0, 0.3)$ & Random ($8$) & $(256, 500, 2.0, 0.55)$ \\
-\textsc{DBPedia-14} & $560{,}000$ ($70{,}000$) & $20$ & $14$ & Indep.\ NW & $s_G = 100/72$ & $50$ & Shared-Dirichlet & $(1.0, 0.3)$ & Multiscale rand.\ ($10$) & $(1024, 250, 2.0, 0.55)$ \\
-\textsc{20 Newsgroups} & $10{,}944$ ($7{,}252$) & $V = 2{,}000$ & $20$ & Dir.--Mult. & $a_{\mathrm{dir},0} = 1.0$ & $60$ & Shared-Dirichlet & $(1.0, 0.3)$ & Multiscale rand.\ ($8$) & $(512, 400, 2.0, 0.55)$ \\
-\midrule
-\textsc{CIFAR-10 (vMF)} & $50{,}000$ ($10{,}000$) & $768$ & $10$ & vMF & $\kappa = 20.0,\; \kappa_0 = 0$ & $40$ & Shared-Dirichlet & $(1.0, 0.3)$ & Multiscale rand.\ ($8$) & $(1024, 250, 2.0, 0.55)$ \\
-\textsc{DBPedia-14 (vMF)} & $560{,}000$ ($70{,}000$) & $768$ & $14$ & vMF & $\kappa = 37.0,\; \kappa_0 = 0$ & $50$ & Shared-Dirichlet & $(1.0, 0.3)$ & Multiscale rand.\ ($10$) & $(1024, 250, 2.0, 0.55)$ \\
+\textsc{CIFAR-10} & $50{,}000$ ($10{,}000$) & $768$ & $10$ & Spherical vMF & $\kappa = 12$ (centered) & $40$ & Shared-Dirichlet & Random ($20$) & SVI $(1024, 250)$ \\
+\textsc{Pendigits} & $9{,}492$ ($1{,}500$) & $10$ & $10$ & Indep.\ NW & $s_G = 5.0$ & $35$ & Shared-Dirichlet & Random ($20$) & SVI $(256, 500)$ \\
+\textsc{DBPedia-14} & $560{,}000$ ($70{,}000$) & $768$ & $14$ & Spherical vMF & $\kappa = 12$ (centered) & $50$ & Shared-Dirichlet & Random ($20$) & SVI $(1024, 250)$ \\
+\textsc{PBMC-8} & $3{,}195$ ($799$) & $1{,}000$ & $8$ & Dir.--Mult. & $a_{\mathrm{dir},0} = 0.1$ & $25$ & Shared-Dirichlet & Random ($8$) & SVI $(256, 400)$ \\
 \bottomrule
 \end{tabular}%
 }
@@ -2372,79 +2215,79 @@ Benchmark & $N$ ($N_{\mathrm{test}}$) & $p$ & $K_{\mathrm{true}}$ & Atom Family 
 \subsection{Complete Quantitative Results, Posterior PMFs, and Wall-Clock Runtimes}
 \label{app:full_tables}
 
-Tables~\ref{tab:app_cavi_full} and~\ref{tab:app_svi_full} report the complete multi-trial summary statistics corresponding to Sections~\ref{sec:sims} and~\ref{sec:svi_exp}, including adjusted mutual information (AMI), normalized mutual information (NMI), and wall-clock runtimes across all baselines. Figures~\ref{fig:postK_CAVI} and~\ref{fig:postK_SVI} display the mean approximated posterior pmfs of $K$ (and $K_+$ for CAVI vs.\ TS on the four MCMC-comparable benchmarks). On \textsc{Zoo}, MFM-CAVI achieves $\mathrm{AMI} = 0.864$ and $\mathrm{NMI} = 0.880$ (vs.\ $0.813 / 0.827$ for TS, $0.860 / 0.877$ for DP-CAVI, and $0.811 / 0.824$ for FM-ELBO). On \textsc{Soil}, shared-Dirichlet MFM-CAVI achieves $\mathrm{AMI} = 0.667$, $\mathrm{NMI} = 0.669$, and generalizes to the disjoint held-out \texttt{sat.trn} split ($N_{\mathrm{held}} = 4{,}435$) with $\mathrm{ARI}_{\mathrm{held}} = 0.596 \pm 0.052$ and $\mathrm{NMI}_{\mathrm{held}} = 0.663$, outperforming separate-Dirichlet MFM-CAVI ($0.567 \pm 0.065$), DP-CAVI ($0.494 \pm 0.069$), SFM-CAVI ($0.540 \pm 0.042$ at $e_0 = 0.01$; $0.499 \pm 0.034$ at $e_0 = 1.0$), and FM-ELBO ($0.529 \pm 0.027$). Five-seed \textsc{Soil} ablations further confirm stability across truncations $T \in \{15, 20, 25\}$ ($\mathbb{E}[K_+] \in [5.60, 6.00]$, $\mathrm{ARI} \in [0.558, 0.610]$ vs.\ DP $4.00$--$4.20$ and SFM $7.40$--$9.80$) and across hyperprior scales $s_G \in \{4, 5, 6, 7, 8\}$ and tail indices $\nu \in \{4, 6, 10\}$ ($\mathrm{ARI} \in [0.555, 0.610]$, exceeding DP and SFM at every setting); Figure~\ref{fig:app_soil_studentt_cavi} visualizes a representative exact-$K_+ = 6$ clustering realization and contingency matrices. On \textsc{20 Newsgroups}, MFM-SVI attains the highest held-out predictive log-likelihood ($-171.91$ vs.\ $-172.09$ for DP-SVI and $-172.18$/$-172.19$ for SFM-SVI).
+Tables~\ref{tab:app_cavi_full} and~\ref{tab:app_svi_full} report the complete multi-trial summary statistics for Sections~\ref{sec:sims} and~\ref{sec:svi_exp}, including both sparse ($e_0 = 0.01$) and uniform ($e_0 = 1.0$) SFM settings, FM-ELBO, adjusted mutual information (AMI), held-out predictive log-likelihood (PLL) where applicable, and wall-clock runtimes across restarts per trial. On \textsc{Fear}, MFM-CAVI also achieves the lowest mean absolute error against the two-class probability profiles published by \citet{Stern1994}: $0.0235 \pm 0.0000$, compared with $0.0245 \pm 0.0007$ for FM-ELBO, $0.0254 \pm 0.0039$ for DP-CAVI, $0.0293 \pm 0.0007$ for TS, $0.0342 \pm 0.0042$ for SFM-CAVI ($e_0 = 1.0$), and $0.0727 \pm 0.0598$ for SFM-CAVI ($e_0 = 0.01$); Figure~\ref{fig:app_fear_profiles} visualizes these profiles. Figures~\ref{fig:postK_CAVI} and~\ref{fig:postK_SVI} display the mean approximate posterior pmfs of $K$ and $K_+$.
 
 \begin{table}[h!]
 \centering
-\caption{Full CAVI benchmark results for Section~\ref{sec:sims} (mean $\pm$ 1 SD across 10 trials for VI methods and 5 trials for R TS; see Appendix~\ref{app:fear_exp} for \textsc{Fear}). ``Exact (\%)'' is the fraction of trials whose posterior mode of $K_+$ equals $K_{\mathrm{true}}$. Wall-clock times cover all restarts per trial (and all $k = 1, \ldots, T$ model fits for FM-ELBO).}
+\caption{Full CAVI benchmark results (mean $\pm$ 1 SD across 10 trials for VI methods and 5 trials for R TS; all MFM-CAVI runs use separate-Dirichlet). ``Exact (\%)'' is the fraction of trials whose posterior mode of $K_+$ equals $K_{\mathrm{true}}$. For \textsc{Fear}, ARI is evaluated against the TS point partition. Wall-clock times cover all restarts per trial.}
 \label{tab:app_cavi_full}
 \small
 \begin{tabular}{llccccc}
 \toprule
 Benchmark ($K_{\mathrm{true}}$) & Method & $\mathbb{E}[K_+]$ & $\mathrm{MAE}(K_+)$ & Exact (\%) & ARI & Time (s) \\
 \midrule
-\textsc{Hetero8} ($K=8$) & \textcolor{red}{\textbf{MFM-CAVI (proposed)}} & $8.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $0.988 \pm 0.008$ & $5.91 \pm 2.33$ \\
- & TS (R) & $8.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.994} \boldsymbol{\pm} \mathbf{0.007}$ & $239.50 \pm 0.80$ \\
- & DP-CAVI & $6.80 \pm 0.60$ & $1.20$ & $10\%$ & $0.796 \pm 0.107$ & $3.12 \pm 0.63$ \\
- & SFM-CAVI ($e_0 = 0.01$) & $9.09 \pm 1.04$ & $1.09$ & $40\%$ & $0.979 \pm 0.015$ & $3.48 \pm 0.61$ \\
- & SFM-CAVI ($e_0 = 1.0$) & $10.48 \pm 1.19$ & $2.48$ & $0\%$ & $0.957 \pm 0.032$ & $3.96 \pm 0.57$ \\
- & FM-ELBO & $8.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $0.986 \pm 0.007$ & $75.91 \pm 8.85$ \\
+\textsc{Hetero8} ($K=8$) & \textcolor{red}{\textbf{MFM-CAVI (proposed)}} & $8.10 \pm 0.30$ & $0.10$ & $90\%$ & $0.988 \pm 0.007$ & $10.56 \pm 2.17$ \\
+ & TS (R) & $8.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.994} \boldsymbol{\pm} \mathbf{0.007}$ & $210.99 \pm 0.30$ \\
+ & DP-CAVI & $6.80 \pm 0.60$ & $1.20$ & $10\%$ & $0.796 \pm 0.107$ & $2.67 \pm 0.50$ \\
+ & SFM-CAVI ($e_0 = 0.01$) & $9.09 \pm 1.04$ & $1.09$ & $40\%$ & $0.979 \pm 0.015$ & $3.01 \pm 0.67$ \\
+ & SFM-CAVI ($e_0 = 1.0$) & $10.48 \pm 1.19$ & $2.48$ & $0\%$ & $0.957 \pm 0.032$ & $3.28 \pm 0.64$ \\
+ & FM-ELBO & $8.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $0.988 \pm 0.008$ & $41.89 \pm 3.78$ \\
 \midrule
-\textsc{Thyroid} ($K=3$) & \textcolor{red}{\textbf{MFM-CAVI (proposed)}} & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \boldsymbol{\pm} \mathbf{0.000}$ & $25.39 \pm 2.33$ \\
- & TS (R) & $3.01 \pm 0.02$ & $0.01$ & $100\%$ & $\mathbf{0.878} \boldsymbol{\pm} \mathbf{0.000}$ & $122.79 \pm 1.11$ \\
- & DP-CAVI & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \boldsymbol{\pm} \mathbf{0.000}$ & $6.59 \pm 0.85$ \\
- & SFM-CAVI ($e_0 = 0.01$) & $4.80 \pm 0.40$ & $1.80$ & $0\%$ & $0.848 \pm 0.003$ & $5.49 \pm 0.70$ \\
- & SFM-CAVI ($e_0 = 1.0$) & $4.90 \pm 0.30$ & $1.90$ & $0\%$ & $0.850 \pm 0.006$ & $5.12 \pm 0.69$ \\
- & FM-ELBO & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \boldsymbol{\pm} \mathbf{0.000}$ & $82.85 \pm 4.54$ \\
+\textsc{Thyroid} ($K=3$) & \textcolor{red}{\textbf{MFM-CAVI (proposed)}} & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \boldsymbol{\pm} \mathbf{0.000}$ & $20.78 \pm 0.81$ \\
+ & TS (R) & $3.01 \pm 0.02$ & $0.01$ & $100\%$ & $\mathbf{0.878} \boldsymbol{\pm} \mathbf{0.000}$ & $100.39 \pm 1.04$ \\
+ & DP-CAVI & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \boldsymbol{\pm} \mathbf{0.000}$ & $5.58 \pm 0.45$ \\
+ & SFM-CAVI ($e_0 = 0.01$) & $4.80 \pm 0.40$ & $1.80$ & $0\%$ & $0.848 \pm 0.003$ & $4.50 \pm 0.32$ \\
+ & SFM-CAVI ($e_0 = 1.0$) & $4.90 \pm 0.30$ & $1.90$ & $0\%$ & $0.850 \pm 0.006$ & $4.36 \pm 0.24$ \\
+ & FM-ELBO & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \boldsymbol{\pm} \mathbf{0.000}$ & $42.47 \pm 0.72$ \\
 \midrule
-\textsc{Zoo} ($K=7$) & \textcolor{red}{\textbf{MFM-CAVI (proposed)}} & $7.00 \pm 0.00$ & $\mathbf{0.00}$ & $\mathbf{100\%}$ & $0.869 \pm 0.000$ & $4.76 \pm 0.76$ \\
- & TS (R) & $4.25 \pm 0.22$ & $2.75$ & $0\%$ & $0.828 \pm 0.017$ & $188.47 \pm 51.23$ \\
- & DP-CAVI & $6.80 \pm 0.40$ & $0.20$ & $80\%$ & $0.861 \pm 0.019$ & $1.56 \pm 0.30$ \\
- & SFM-CAVI ($e_0 = 0.01$) & $7.00 \pm 0.00$ & $\mathbf{0.00}$ & $\mathbf{100\%}$ & $0.869 \pm 0.000$ & $1.59 \pm 0.27$ \\
- & SFM-CAVI ($e_0 = 1.0$) & $7.57 \pm 0.46$ & $0.57$ & $40\%$ & $\mathbf{0.872} \boldsymbol{\pm} \mathbf{0.002}$ & $1.45 \pm 0.20$ \\
- & FM-ELBO & $4.00 \pm 0.00$ & $3.00$ & $0\%$ & $0.819 \pm 0.000$ & $12.38 \pm 2.25$ \\
+\textsc{Fear} ($K=2$) & \textcolor{red}{\textbf{MFM-CAVI (proposed)}} & $2.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.991} \boldsymbol{\pm} \mathbf{0.017}$ & $0.86 \pm 0.06$ \\
+ & TS (R) & $3.41 \pm 0.15$ & $1.41$ & $100\%$ & --- & $49.33 \pm 0.83$ \\
+ & DP-CAVI & $2.02 \pm 0.00$ & $0.02$ & $100\%$ & $0.898 \pm 0.020$ & $0.11 \pm 0.01$ \\
+ & SFM-CAVI ($e_0 = 0.01$) & $2.70 \pm 1.10$ & $1.10$ & $20\%$ & $0.611 \pm 0.335$ & $0.09 \pm 0.02$ \\
+ & SFM-CAVI ($e_0 = 1.0$) & $7.12 \pm 0.58$ & $5.12$ & $0\%$ & $0.781 \pm 0.074$ & $0.07 \pm 0.01$ \\
+ & FM-ELBO & $2.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.991} \boldsymbol{\pm} \mathbf{0.017}$ & $1.39 \pm 0.17$ \\
 \midrule
-\textsc{Soil} ($K=6$, Student-$t$) & \textcolor{red}{\textbf{MFM-CAVI (shared, proposed)}} & $6.60 \pm 1.28$ & $\mathbf{0.80}$ & $\mathbf{50\%}$ & $\mathbf{0.583} \boldsymbol{\pm} \mathbf{0.048}$ & $32.53 \pm 5.93$ \\
- & \textcolor{red}{MFM-CAVI (separate)} & $6.80 \pm 1.72$ & $1.20$ & $40\%$ & $0.558 \pm 0.058$ & $78.80 \pm 12.11$ \\
- & DP-CAVI & $4.20 \pm 0.40$ & $1.80$ & $0\%$ & $0.486 \pm 0.064$ & $20.63 \pm 3.21$ \\
- & SFM-CAVI ($e_0 = 0.01$) & $8.00 \pm 1.73$ & $2.00$ & $20\%$ & $0.524 \pm 0.036$ & $27.83 \pm 3.85$ \\
- & SFM-CAVI ($e_0 = 1.0$) & $10.00 \pm 1.34$ & $4.00$ & $0\%$ & $0.493 \pm 0.024$ & $29.48 \pm 4.14$ \\
- & FM-ELBO & $8.60 \pm 0.66$ & $2.60$ & $0\%$ & $0.517 \pm 0.019$ & $245.08 \pm 51.11$ \\
+\textsc{Soil} ($K=6$) & \textcolor{red}{\textbf{MFM-CAVI (proposed)}} & $5.70 \pm 0.90$ & $\mathbf{0.70}$ & $40\%$ & $\mathbf{0.560} \boldsymbol{\pm} \mathbf{0.077}$ & $66.06 \pm 15.65$ \\
+ & DP-CAVI & $4.10 \pm 0.30$ & $1.90$ & $0\%$ & $0.467 \pm 0.025$ & $20.39 \pm 3.74$ \\
+ & SFM-CAVI ($e_0 = 0.01$) & $12.40 \pm 0.66$ & $6.40$ & $0\%$ & $0.468 \pm 0.023$ & $41.01 \pm 2.97$ \\
+ & SFM-CAVI ($e_0 = 1.0$) & $13.10 \pm 1.04$ & $7.10$ & $0\%$ & $0.444 \pm 0.026$ & $41.28 \pm 2.95$ \\
+ & FM-ELBO & $8.40 \pm 0.49$ & $2.40$ & $0\%$ & $0.523 \pm 0.007$ & $384.76 \pm 11.81$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \begin{table}[h!]
 \centering
-\caption{Full SVI benchmark results (mean $\pm$ 1 SD across 10 independent seeds) evaluated on held-out test splits under the Table~\ref{tab:app_hparams} configurations. ``Exact (\%)'' is the fraction of seeds where $\mathrm{round}(\mathbb{E}[K_+]) = K_{\mathrm{true}}$. ``Time (s)'' reports single-threaded wall-clock runtime across all restarts per seed (and across all $k = 1, \ldots, T$ model fits for FM-ELBO; omitted on \textsc{20 Newsgroups} at $T = 60$).}
+\caption{Full SVI benchmark results (mean $\pm$ 1 SD across 10 seeds; shared-Dirichlet MFM-SVI with atom sorting). For \textsc{CIFAR-10}, \textsc{Pendigits}, and \textsc{DBPedia-14} ($20$ restarts), joint 4-method + FM-ELBO runs averaged $8{,}591\ist\text{s}$, $2{,}864\ist\text{s}$, and $9{,}161\ist\text{s}$ per seed (dominated by FM-ELBO); single-method timings marked $^\dagger$ and SFM ($e_0 = 1.0$) rows marked $^\dagger$ are from matched 8--10 restart reference runs under the identical preprocessing and $\kappa = 12$ settings.}
 \label{tab:app_svi_full}
 \resizebox{\linewidth}{!}{%
 \begin{tabular}{llccccccc}
 \toprule
-Benchmark ($K_{\mathrm{true}}$) & Method & $\mathbb{E}[K_+]$ & $\mathrm{MAE}(K_+)$ & Exact (\%) & ARI & AMI & NMI & Time (s) \\
+Benchmark ($K_{\mathrm{true}}$) & Method & $\mathbb{E}[K_+]$ & $\mathrm{MAE}(K_+)$ & Exact (\%) & ARI & AMI & PLL & Time (s) \\
 \midrule
-\textsc{CIFAR-10} ($K=10$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $11.10 \pm 2.17$ & $\mathbf{1.90}$ & $10\%$ & $\mathbf{0.753} \boldsymbol{\pm} \mathbf{0.050}$ & $\mathbf{0.846} \boldsymbol{\pm} \mathbf{0.027}$ & $\mathbf{0.846} \boldsymbol{\pm} \mathbf{0.027}$ & $78.0 \pm 11.8$ \\
- & DP-SVI & $5.90 \pm 0.30$ & $4.10$ & $0\%$ & $0.592 \pm 0.024$ & $0.781 \pm 0.012$ & $0.781 \pm 0.012$ & $73.0 \pm 8.3$ \\
- & SFM-SVI ($e_0 = 0.01$) & $20.20 \pm 2.32$ & $10.20$ & $0\%$ & $0.669 \pm 0.046$ & $0.808 \pm 0.014$ & $0.809 \pm 0.014$ & $71.8 \pm 8.8$ \\
- & SFM-SVI ($e_0 = 1.0$) & $20.20 \pm 2.32$ & $10.20$ & $0\%$ & $0.668 \pm 0.047$ & $0.808 \pm 0.014$ & $0.808 \pm 0.014$ & $72.8 \pm 10.0$ \\
- & FM-ELBO & $21.50 \pm 2.94$ & $11.50$ & $0\%$ & $0.658 \pm 0.049$ & $0.806 \pm 0.015$ & $0.807 \pm 0.015$ & $1{,}531.8 \pm 198.9$ \\
+\textsc{CIFAR-10} ($K=10$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $11.50 \pm 0.81$ & $\mathbf{1.50}$ & $10\%$ & $0.871 \pm 0.024$ & $\mathbf{0.897}$ & --- & $84.3^\dagger$ \\
+ & DP-SVI & $5.20 \pm 0.40$ & $4.80$ & $0\%$ & $0.481 \pm 0.045$ & $0.723^\dagger$ & --- & $82.9^\dagger$ \\
+ & SFM-SVI ($e_0 = 0.01$) & $16.81 \pm 0.64$ & $6.81$ & $0\%$ & $0.784 \pm 0.015$ & $0.849^\dagger$ & --- & $82.7^\dagger$ \\
+ & SFM-SVI ($e_0 = 1.0$)$^\dagger$ & $17.64 \pm 0.97$ & $7.64$ & $0\%$ & $0.769 \pm 0.016$ & $0.849$ & --- & $82.6$ \\
+ & FM-ELBO & $11.95 \pm 0.72$ & $1.95$ & $0\%$ & $\mathbf{0.874} \boldsymbol{\pm} \mathbf{0.012}$ & --- & --- & --- \\
 \midrule
-\textsc{Pendigits} ($K=10$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $13.70 \pm 2.45$ & $\mathbf{3.90}$ & $0\%$ & $\mathbf{0.621} \boldsymbol{\pm} \mathbf{0.050}$ & $0.752 \pm 0.032$ & $0.756 \pm 0.032$ & $58.0 \pm 5.1$ \\
- & DP-SVI & $6.00 \pm 0.00$ & $4.00$ & $0\%$ & $0.440 \pm 0.028$ & $0.632 \pm 0.024$ & $0.635 \pm 0.024$ & $55.7 \pm 3.0$ \\
- & SFM-SVI ($e_0 = 0.01$) & $28.50 \pm 1.29$ & $18.50$ & $0\%$ & $0.578 \pm 0.028$ & $0.754 \pm 0.019$ & $0.762 \pm 0.018$ & $57.2 \pm 4.9$ \\
- & SFM-SVI ($e_0 = 1.0$) & $28.81 \pm 1.72$ & $18.81$ & $0\%$ & $0.574 \pm 0.028$ & $\mathbf{0.757} \boldsymbol{\pm} \mathbf{0.018}$ & $\mathbf{0.765} \boldsymbol{\pm} \mathbf{0.017}$ & $57.5 \pm 4.8$ \\
- & FM-ELBO & $29.11 \pm 1.30$ & $19.11$ & $0\%$ & $0.564 \pm 0.030$ & $0.752 \pm 0.016$ & $0.760 \pm 0.015$ & $1{,}136.7 \pm 118.4$ \\
+\textsc{Pendigits} ($K=10$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $11.90 \pm 0.94$ & $\mathbf{1.90}$ & $0\%$ & $\mathbf{0.626} \boldsymbol{\pm} \mathbf{0.036}$ & $0.742^\dagger$ & --- & $66.5^\dagger$ \\
+ & DP-SVI & $6.00 \pm 0.00$ & $4.00$ & $0\%$ & $0.442 \pm 0.032$ & $0.634^\dagger$ & --- & $62.1^\dagger$ \\
+ & SFM-SVI ($e_0 = 0.01$) & $29.23 \pm 1.16$ & $19.23$ & $0\%$ & $0.565 \pm 0.026$ & $\mathbf{0.754}^\dagger$ & --- & $64.4^\dagger$ \\
+ & SFM-SVI ($e_0 = 1.0$)$^\dagger$ & $29.16 \pm 1.51$ & $19.16$ & $0\%$ & $0.563 \pm 0.029$ & $0.752$ & --- & $66.0$ \\
+ & FM-ELBO & $28.90 \pm 1.58$ & $18.90$ & $0\%$ & $0.543 \pm 0.026$ & --- & --- & --- \\
 \midrule
-\textsc{DBPedia-14} ($K=14$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $23.76 \pm 6.00$ & $9.76$ & $10\%$ & $\mathbf{0.552} \boldsymbol{\pm} \mathbf{0.061}$ & $\mathbf{0.740} \boldsymbol{\pm} \mathbf{0.024}$ & $\mathbf{0.740} \boldsymbol{\pm} \mathbf{0.024}$ & $103.6 \pm 6.3$ \\
- & DP-SVI & $8.80 \pm 0.87$ & $\mathbf{5.20}$ & $0\%$ & $0.506 \pm 0.048$ & $0.707 \pm 0.032$ & $0.707 \pm 0.032$ & $97.5 \pm 5.9$ \\
- & SFM-SVI ($e_0 = 0.01$) & $35.17 \pm 7.06$ & $21.17$ & $0\%$ & $0.485 \pm 0.041$ & $0.720 \pm 0.010$ & $0.720 \pm 0.010$ & $97.7 \pm 6.7$ \\
- & SFM-SVI ($e_0 = 1.0$) & $35.17 \pm 7.07$ & $21.17$ & $0\%$ & $0.485 \pm 0.041$ & $0.720 \pm 0.010$ & $0.720 \pm 0.010$ & $97.5 \pm 6.8$ \\
- & FM-ELBO & $35.29 \pm 7.11$ & $21.29$ & $0\%$ & $0.485 \pm 0.040$ & $0.721 \pm 0.010$ & $0.721 \pm 0.010$ & $2{,}885.4 \pm 252.0$ \\
+\textsc{DBPedia-14} ($K=14$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $18.13 \pm 1.62$ & $\mathbf{4.13}$ & $0\%$ & $0.643 \pm 0.007$ & $\mathbf{0.779}$ & --- & $103.8^\dagger$ \\
+ & DP-SVI & $7.63 \pm 0.48$ & $6.38$ & $0\%$ & $0.504 \pm 0.031$ & $0.710^\dagger$ & --- & $94.9^\dagger$ \\
+ & SFM-SVI ($e_0 = 0.01$) & $44.70 \pm 0.65$ & $30.70$ & $0\%$ & $0.604 \pm 0.022$ & $0.766^\dagger$ & --- & $93.5^\dagger$ \\
+ & SFM-SVI ($e_0 = 1.0$)$^\dagger$ & $44.98 \pm 0.90$ & $30.98$ & $0\%$ & $0.614 \pm 0.014$ & $0.766$ & --- & $91.8$ \\
+ & FM-ELBO & $18.38 \pm 1.80$ & $4.38$ & $0\%$ & $\mathbf{0.649} \boldsymbol{\pm} \mathbf{0.015}$ & --- & --- & --- \\
 \midrule
-\textsc{20 Newsgroups} ($K=20$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $18.62 \pm 2.47$ & $\mathbf{2.20}$ & $\mathbf{30\%}$ & $\mathbf{0.194} \boldsymbol{\pm} \mathbf{0.016}$ & $\mathbf{0.397} \boldsymbol{\pm} \mathbf{0.009}$ & $\mathbf{0.402} \boldsymbol{\pm} \mathbf{0.008}$ & $44.4 \pm 2.8$ \\
- & DP-SVI & $17.12 \pm 1.50$ & $2.91$ & $10\%$ & $0.181 \pm 0.016$ & $0.392 \pm 0.011$ & $0.397 \pm 0.011$ & $37.1 \pm 3.3$ \\
- & SFM-SVI ($e_0 = 0.01$) & $18.45 \pm 3.18$ & $2.48$ & $10\%$ & $0.192 \pm 0.020$ & $0.392 \pm 0.018$ & $0.397 \pm 0.019$ & $37.1 \pm 3.4$ \\
- & SFM-SVI ($e_0 = 1.0$) & $18.98 \pm 3.35$ & $2.61$ & $20\%$ & $0.192 \pm 0.020$ & $0.392 \pm 0.018$ & $0.397 \pm 0.019$ & $37.7 \pm 2.4$ \\
+\textsc{PBMC-8} ($K=8$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $8.10 \pm 0.83$ & $\mathbf{0.50}$ & $60\%$ & $\mathbf{0.650} \boldsymbol{\pm} \mathbf{0.027}$ & $0.770$ & $\mathbf{-863.47}$ & $28.7$ \\
+ & DP-SVI & $6.40 \pm 0.49$ & $1.60$ & $0\%$ & $0.643 \pm 0.012$ & $0.775$ & $-865.82$ & $27.2$ \\
+ & SFM-SVI ($e_0 = 0.01$) & $6.50 \pm 0.50$ & $1.50$ & $0\%$ & $0.643 \pm 0.012$ & $0.773$ & $-865.72$ & $27.3$ \\
+ & SFM-SVI ($e_0 = 1.0$) & $6.50 \pm 0.50$ & $1.50$ & $0\%$ & $0.648 \pm 0.021$ & $\mathbf{0.778}$ & $-865.73$ & $27.4$ \\
+ & FM-ELBO$^\dagger$ & $6.40 \pm 0.49$ & $1.60$ & $0\%$ & $0.629 \pm 0.037$ & $0.769$ & $-866.09$ & $612.8$ \\
 \bottomrule
 \end{tabular}%
 }
@@ -2452,143 +2295,256 @@ Benchmark ($K_{\mathrm{true}}$) & Method & $\mathbb{E}[K_+]$ & $\mathrm{MAE}(K_+
 
 \begin{figure}[h!]
     \centering
-    \includegraphics[width=0.96\linewidth]{figs/fig_post_K_Kplus_CAVI.pdf}
+    \includegraphics[width=0.92\linewidth]{figs/fig_post_K_Kplus_CAVI.pdf}
     \vspace{-2mm}
-    \caption{Mean posterior pmfs of $K$ (top) and $K_+$ (bottom) from MFM-CAVI and the R telescoping sampler (TS) across the four MCMC-comparable CAVI benchmarks (\textsc{Hetero8}, \textsc{Thyroid}, \textsc{Fear} in Appendix~\ref{app:fear_exp}, and \textsc{Zoo}). Dotted lines indicate $K_{\mathrm{true}}$.}
+    \caption{Mean posterior pmfs of $K$ (top) and $K_+$ (bottom) from MFM-CAVI and the R telescoping sampler (TS) across the MCMC-benchmarked CAVI datasets. Dotted lines indicate $K_{\mathrm{true}}$.}
     \label{fig:postK_CAVI}
 \end{figure}
 
 \begin{figure}[h!]
     \centering
-    \includegraphics[width=0.96\linewidth]{figs/fig_soil_studentt_cavi.png}
+    \includegraphics[width=0.92\linewidth]{figs/fig_mfm_qK_bars_SVI.pdf}
     \vspace{-2mm}
-    \caption{Representative realization (seed $50$) of the independent Student-$t$ \textsc{Soil} CAVI benchmark (\texttt{sat.tst}, $N = 2{,}000$, $K_{\mathrm{true}} = 6$, $\nu = 6$, $s_G = 6$). Top: 2D PCA scatter of ground-truth soil classes vs.\ shared-Dirichlet MFM-CAVI ($K_{\mathrm{occ}} = 6$, $\mathrm{ARI} = 0.628$), DP-CAVI ($K_{\mathrm{occ}} = 4$, $\mathrm{ARI} = 0.475$), and SFM-CAVI ($e_0 = 0.01$, $K_{\mathrm{occ}} = 7$, $\mathrm{ARI} = 0.535$). Bottom: cluster-to-soil-class contingency matrices illustrating DP's merge of grey soil classes and SFM's over-splitting of Red Soil.}
-    \label{fig:app_soil_studentt_cavi}
-\end{figure}
-
-\begin{figure}[h!]
-    \centering
-    \includegraphics[width=0.96\linewidth]{figs/fig_mfm_qK_bars_SVI.pdf}
-    \vspace{-2mm}
-    \caption{Mean variational posterior $q(K)$ produced by MFM-SVI across 10 seeds for all six SVI benchmarks: \textsc{CIFAR-10} PCA-16 ($K_{\mathrm{true}} = 10$), \textsc{CIFAR-10} vMF-768 ($K_{\mathrm{true}} = 10$), \textsc{Pendigits} ($K_{\mathrm{true}} = 10$), \textsc{DBPedia-14} PCA-20 ($K_{\mathrm{true}} = 14$), \textsc{DBPedia-14} vMF-768 ($K_{\mathrm{true}} = 14$), and \textsc{20 Newsgroups} ($K_{\mathrm{true}} = 20$).}
+    \caption{Mean variational posterior pmfs of $K$ (top) and $K_+$ (bottom) produced by MFM-SVI across 10 seeds for \textsc{CIFAR-10}, \textsc{Pendigits}, \textsc{DBPedia-14}, and \textsc{PBMC-8}.}
     \label{fig:postK_SVI}
 \end{figure}
-
-\subsection{Additional CAVI Benchmark: \textsc{Fear} Latent Class Analysis}
-\label{app:fear_exp}
-
-For direct comparison with the second empirical dataset in \citet[Section~6.3]{SFS2021}, we also evaluate all CAVI methods and the R telescoping sampler on the \textsc{Fear} infant temperament dataset ($N = 93$, $J = 3$ categorical ratings with $(3, 3, 4)$ levels, $K_{\mathrm{true}} = 2$; Stern et al., 1994) using Dirichlet--Categorical LCA atoms ($a_{\mathrm{dir},0} = 1.0$, $T = 20$, $(a_0, b_0) = (1.0, 0.3)$, $3$ random restarts). Because \textsc{Fear} has no ground-truth labels, ARI is evaluated against the TS point partition, and latent probability profiles are compared directly against the two-class estimates published by Stern et al.\ (1994).
-
-Table~\ref{tab:app_fear_full} reports the 10-trial VI and 5-trial R TS summary statistics. MFM-CAVI achieves $100\%$ exact recovery of $K_{\mathrm{true}} = 2$ ($\mathbb{E}[K_+] = 2.00 \pm 0.00$), closest partition agreement with TS ($\mathrm{ARI} = 0.991 \pm 0.017$), a $46.1\times$ wall-clock speedup over R TS ($1.24\ist\text{s}$ vs.\ $57.27\ist\text{s}$; $2.1\times$ faster than FM-ELBO at $2.59\ist\text{s}$), and the lowest mean absolute error against the published Stern et al.\ (1994) profiles: $0.0235 \pm 0.0000$, compared with $0.0245 \pm 0.0007$ for FM-ELBO, $0.0254 \pm 0.0039$ for DP-CAVI, $0.0293 \pm 0.0007$ for TS, $0.0342 \pm 0.0042$ for SFM-CAVI ($e_0 = 1.0$), and $0.0727 \pm 0.0598$ for SFM-CAVI ($e_0 = 0.01$). By contrast, DP-CAVI achieves lower agreement with TS ($\mathrm{ARI} = 0.898 \pm 0.020$), while SFM-CAVI drifts at $e_0 = 0.01$ ($2.70 \pm 1.10$, $20\%$ exact, $\mathrm{ARI} = 0.611$) and severely over-splits at $e_0 = 1.0$ ($7.12 \pm 0.58$, $0\%$ exact, $\mathrm{ARI} = 0.781$). Figure~\ref{fig:app_fear_profiles} visualizes the recovered class-conditional profiles, and the corresponding posterior pmfs $q(K)$ and $q(K_+)$ appear in Figure~\ref{fig:postK_CAVI}(c, g).
-
-\begin{table}[h!]
-\centering
-\caption{Full CAVI benchmark results on \textsc{Fear} ($N = 93$, $K_{\mathrm{true}} = 2$; mean $\pm$ 1 SD across 10 VI trials and 5 R TS trials). ARI is evaluated against the TS point partition, and Profile MAE measures discrepancy against the published two-class profiles of Stern et al.\ (1994).}
-\label{tab:app_fear_full}
-\small
-\begin{tabular}{lcccccc}
-\toprule
-Method & $\mathbb{E}[K_+]$ & $\mathrm{MAE}(K_+)$ & Exact (\%) & ARI (vs.\ TS) & Profile MAE & Time (s) \\
-\midrule
-\textcolor{red}{\textbf{MFM-CAVI (proposed)}} & $2.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.991} \boldsymbol{\pm} \mathbf{0.017}$ & $\mathbf{0.0235} \boldsymbol{\pm} \mathbf{0.0000}$ & $1.24 \pm 0.18$ \\
-TS (R) & $3.41 \pm 0.15$ & $1.41$ & $100\%$ & --- & $0.0293 \pm 0.0007$ & $57.27 \pm 0.70$ \\
-DP-CAVI & $2.02 \pm 0.00$ & $0.02$ & $100\%$ & $0.898 \pm 0.020$ & $0.0254 \pm 0.0039$ & $0.15 \pm 0.03$ \\
-SFM-CAVI ($e_0 = 0.01$) & $2.70 \pm 1.10$ & $1.10$ & $20\%$ & $0.611 \pm 0.335$ & $0.0727 \pm 0.0598$ & $0.11 \pm 0.03$ \\
-SFM-CAVI ($e_0 = 1.0$) & $7.12 \pm 0.58$ & $5.12$ & $0\%$ & $0.781 \pm 0.074$ & $0.0342 \pm 0.0042$ & $0.09 \pm 0.01$ \\
-FM-ELBO & $2.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.991} \boldsymbol{\pm} \mathbf{0.017}$ & $0.0245 \pm 0.0007$ & $2.59 \pm 0.07$ \\
-\bottomrule
-\end{tabular}
-\end{table}
 
 \begin{figure}[h!]
     \centering
     \includegraphics[width=0.88\linewidth]{figs/fig_fear_profiles_CAVI.pdf}
     \vspace{-2mm}
-    \caption{Recovered two-class latent category probability profiles on \textsc{Fear} (Stern et al., 1994) for MFM-CAVI, DP-CAVI, SFM-CAVI ($e_0 = 0.01$ and $e_0 = 1.0$), and the R telescoping sampler (TS). MFM-CAVI reproduces the published Stern et al.\ profiles with the lowest MAE ($0.0235$).}
+    \caption{Recovered two-class latent category probability profiles on \textsc{Fear} \citep{Stern1994}. MFM-CAVI reproduces the published profiles with the lowest MAE ($0.0235$).}
     \label{fig:app_fear_profiles}
 \end{figure}
 
-\subsection{Separate-Dirichlet vs.\ Shared-Dirichlet Ablation}
-\label{app:ablation_tied}
+\subsection{Ablation Studies: Shared-Dirichlet Approximation, Atom Sorting, Truncation Scaling, and Dynamic Concentration}
+\label{app:ablations}
 
-Table~\ref{tab:app_ablation_tied} summarizes paired 10-trial ablations comparing the full separate-Dirichlet MFM-CAVI formulation (Section~\ref{sec:vi}) against the $\mathcal{O}(T)$ shared-Dirichlet approximation with atom sorting (Section~\ref{sec:tied_sorting}) under identical initialization and hyperparameters across \textsc{Hetero8}, \textsc{Thyroid}, \textsc{Zoo}, \textsc{Soil}, and \textsc{Fear}. On \textsc{Thyroid}, \textsc{Fear}, and \textsc{Zoo}, the shared-Dirichlet approximation introduces negligible discrepancy in the posterior over $K$ ($\mathrm{TV}(q_{\mathrm{sep}}(K), q_{\mathrm{shr}}(K)) \le 10^{-4}$), recovers the exact same point partition ($\mathrm{ARI}_{\mathrm{pair}} = 1.000$), and accelerates inference by $2.35\times$--$16.60\times$. On the larger benchmarks \textsc{Hetero8} ($K_{\mathrm{true}} = 8$, $T = 25$) and \textsc{Soil} ($N = 2{,}000$, $K_{\mathrm{true}} = 6$, $T = 20$), shared-Dirichlet MFM-CAVI not only runs $2.01\times$--$2.47\times$ faster ($7.71\ist\text{s}$ vs.\ $14.56\ist\text{s}$ on \textsc{Hetero8}; $32.53\ist\text{s}$ vs.\ $78.80\ist\text{s}$ on \textsc{Soil}) but also reduces over-segmentation seen under separate Dirichlet factors ($100\%$ vs.\ $60\%$ exact and ARI $0.988$ vs.\ $0.963$ on \textsc{Hetero8}; $50\%$ vs.\ $40\%$ exact and ARI $0.583$ vs.\ $0.558$ on \textsc{Soil}), because joint atom sorting over a single weight vector $\bm{a}$ cleanly aligns occupied clusters across all candidates $\kappa$ without re-indexing $\kappa$-specific parameters.
+\paragraph{Shared-Dirichlet vs.\ Separate-Dirichlet and Atom Sorting.}
+Table~\ref{tab:app_ablation_shared} evaluates the $2 \times 2$ design crossing Dirichlet parameterization (separate vs.\ shared; Section~\ref{sec:tied_sorting}) and periodic atom sorting (OFF vs.\ ON) on \textsc{Hetero8} (CAVI, 10 trials), \textsc{Thyroid} (CAVI, 10 trials), and \textsc{Pendigits} (SVI, 5 seeds). Three conclusions emerge:
+\begin{enumerate}[label=(\roman*), leftmargin=*, itemsep=1pt]
+    \item \emph{Atom sorting directly cures the shared-atom ordering artifact:} On \textsc{Hetero8} with sorting disabled, $\mathrm{mode}(q(K))$ inflates to $18.10$ (separate) and $17.60$ (shared) even though only $8.78$ clusters are occupied. Enabling sorting collapses $\mathrm{mode}(q(K))$ cleanly onto $K_{\mathrm{true}} = 8$ ($8.00 \pm 0.00$ with $100\%$ exact recovery under shared-Dirichlet) and raises the surrogate ELBO by $+15.7$ to $+26.5$ nats.
+    \item \emph{Zero loss on CAVI benchmarks with $>2\times$ speedup:} On \textsc{Thyroid}, shared-Dirichlet with sorting matches separate-Dirichlet to four significant figures ($\tilde{\mathcal{L}} = -2517.3$, $\mathbb{E}[K_+] = 3.00$, $\mathrm{ARI} = 0.878$) at a $2.3\times$ speedup ($9.67\ist\text{s}$ vs.\ $22.30\ist\text{s}$); on \textsc{Hetero8}, it achieves both the highest ELBO ($-3953.3$), highest ARI ($0.988$), and $100\%$ exact recovery at a $2.1\times$--$2.7\times$ speedup ($5.47\ist\text{s}$ vs.\ $11.47$--$14.64\ist\text{s}$).
+    \item \emph{Speed--parsimony trade-off in SVI:} On \textsc{Pendigits}, separate-Dirichlet with sorting achieves a higher surrogate ELBO ($-74{,}313$ vs.\ $-79{,}827$) and higher ARI ($0.666$ vs.\ $0.625$), but costs $2.5\times$ more runtime ($128.46\ist\text{s}$ vs.\ $50.95\ist\text{s}$) and over-splits more ($15.40$ vs.\ $11.80$ clusters; $\mathrm{MAE} = 5.40$ vs.\ $1.80$). Shared-Dirichlet with sorting therefore provides the best practical balance at scale.
+\end{enumerate}
 
 \begin{table}[h!]
 \centering
-\caption{Paired 10-trial ablation comparing Separate-Dirichlet vs.\ Shared-Dirichlet MFM-CAVI under identical initializations and hyperparameters. $\mathrm{TV}(q_K)$ is the total variation distance between the trial-averaged posteriors $q(K)$, $\mathrm{ARI}_{\mathrm{pair}}$ is the mean pairwise ARI between the separate and shared point partitions, and Speedup is the mean per-trial runtime ratio. ELBO values are reported where full-dataset likelihood terms are recorded identically (``---'' omits datasets evaluated only by cluster metrics or with different normalization constants).}
-\label{tab:app_ablation_tied}
+\caption{Controlled $2 \times 2$ ablation of Dirichlet parameterization (Separate vs.\ Shared) and periodic atom sorting (OFF vs.\ ON), supporting Section~\ref{sec:tied_sorting}. All runs use identical seeds, priors, and restarts within each benchmark.}
+\label{tab:app_ablation_shared}
 \resizebox{\linewidth}{!}{%
-\begin{tabular}{llcccccccc}
+\begin{tabular}{lllcccccccc}
 \toprule
-Benchmark ($K_{\mathrm{true}}, T$) & Variant & $\mathbb{E}[K_+]$ & Exact (\%) & ARI & ELBO & Time (s) & Speedup & $\mathrm{TV}(q_K)$ & $\mathrm{ARI}_{\mathrm{pair}}$ \\
+Benchmark & Dirichlet & Sort & ELBO $\tilde{\mathcal{L}}$ & $\mathbb{E}[K_+]$ & $\mathrm{mode}(q(K))$ & $\mathrm{MAE}(K_+)$ & Exact (\%) & ARI & AMI & Time (s) \\
 \midrule
-\textsc{Hetero8} ($8, 25$) & Separate-Dirichlet & $8.30 \pm 0.78$ & $60\%$ & $0.963$ & $-3964.7$ & $14.56 \pm 3.49$ & $1.00\times$ & $0.400$ & $0.974$ \\
- & \textcolor{red}{\textbf{Shared-Dirichlet}} & $8.00 \pm 0.00$ & $\mathbf{100\%}$ & $\mathbf{0.988}$ & $\mathbf{-3953.3}$ & $7.71 \pm 2.94$ & $\mathbf{2.01\times}$ & & \\
+\textsc{Hetero8} (CAVI, $K=8, T=25$, 10 trials) & Separate & OFF & $-3980.5 \pm 23.2$ & $8.78 \pm 0.87$ & $18.10 \pm 4.28$ & $0.78 \pm 0.87$ & $40\%$ & $0.983 \pm 0.009$ & $0.982 \pm 0.009$ & $14.64 \pm 6.38$ \\
+ & Separate & ON & $-3964.7 \pm 21.5$ & $8.30 \pm 0.78$ & $8.30 \pm 0.78$ & $0.50 \pm 0.67$ & $60\%$ & $0.963 \pm 0.040$ & $0.973 \pm 0.019$ & $11.47 \pm 2.54$ \\
+ & Shared & OFF & $-3979.8 \pm 23.0$ & $8.78 \pm 0.87$ & $17.60 \pm 3.88$ & $0.78 \pm 0.87$ & $40\%$ & $0.983 \pm 0.009$ & $0.983 \pm 0.008$ & $\mathbf{5.30} \pm 1.08$ \\
+ & Shared & ON & $\mathbf{-3953.3} \pm 22.9$ & $\mathbf{8.00} \pm 0.00$ & $\mathbf{8.00} \pm 0.00$ & $\mathbf{0.00}$ & $\mathbf{100\%}$ & $\mathbf{0.988} \pm 0.008$ & $\mathbf{0.987}$ & $5.47 \pm 2.23$ \\
 \midrule
-\textsc{Thyroid} ($3, 20$) & Separate-Dirichlet & $3.00 \pm 0.00$ & $100\%$ & $0.878$ & $-2517.3$ & $60.26 \pm 10.34$ & $1.00\times$ & $0.0000$ & $1.000$ \\
- & \textcolor{red}{\textbf{Shared-Dirichlet}} & $3.00 \pm 0.00$ & $100\%$ & $0.878$ & $-2517.3$ & $25.58 \pm 1.81$ & $\mathbf{2.35\times}$ & & \\
+\textsc{Thyroid} (CAVI, $K=3, T=20$, 10 trials) & Separate & OFF & $-2517.6 \pm 1.2$ & $3.00 \pm 0.00$ & $3.10 \pm 0.30$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \pm 0.000$ & $\mathbf{0.809}$ & $21.24 \pm 1.58$ \\
+ & Separate & ON & $\mathbf{-2517.3} \pm 0.0$ & $3.00 \pm 0.00$ & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \pm 0.000$ & $\mathbf{0.809}$ & $22.30 \pm 1.02$ \\
+ & Shared & OFF & $-2518.0 \pm 2.2$ & $3.00 \pm 0.00$ & $3.30 \pm 0.90$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \pm 0.000$ & $\mathbf{0.809}$ & $9.91 \pm 0.75$ \\
+ & Shared & ON & $\mathbf{-2517.3} \pm 0.0$ & $3.00 \pm 0.00$ & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & $100\%$ & $\mathbf{0.878} \pm 0.000$ & $\mathbf{0.809}$ & $\mathbf{9.67} \pm 1.14$ \\
 \midrule
-\textsc{Fear} ($2, 20$) & Separate-Dirichlet & $2.00 \pm 0.00$ & $100\%$ & --- & $-330.42$ & $3.17 \pm 0.77$ & $1.00\times$ & $0.0001$ & $1.000$ \\
- & \textcolor{red}{\textbf{Shared-Dirichlet}} & $2.00 \pm 0.00$ & $100\%$ & --- & $-330.42$ & $0.23 \pm 0.16$ & $\mathbf{16.60\times}$ & & \\
-\midrule
-\textsc{Zoo} ($7, 20$) & Separate-Dirichlet & $7.00 \pm 0.00$ & $100\%$ & $0.869$ & --- & $4.76 \pm 0.76$ & $1.00\times$ & $0.0001$ & $1.000$ \\
- & \textcolor{red}{\textbf{Shared-Dirichlet}} & $7.00 \pm 0.00$ & $100\%$ & $0.869$ & --- & $1.88 \pm 0.31$ & $\mathbf{2.57\times}$ & & \\
-\midrule
-\textsc{Soil} ($6, 20$) & Separate-Dirichlet & $6.80 \pm 1.72$ & $40\%$ & $0.558$ & --- & $78.80 \pm 12.11$ & $1.00\times$ & $0.300$ & --- \\
- & \textcolor{red}{\textbf{Shared-Dirichlet}} & $6.60 \pm 1.28$ & $\mathbf{50\%}$ & $\mathbf{0.583}$ & --- & $32.53 \pm 5.93$ & $\mathbf{2.47\times}$ & & \\
+\textsc{Pendigits} (SVI, $K=10, T=35$, 5 seeds) & Separate & OFF & $\mathbf{-69035.8} \pm 2026.3$ & $23.86 \pm 2.84$ & $27.40 \pm 5.57$ & $13.86 \pm 2.84$ & $0\%$ & $0.592 \pm 0.030$ & $0.755 \pm 0.020$ & $127.81 \pm 4.32$ \\
+ & Separate & ON & $-74313.2 \pm 2873.1$ & $15.40 \pm 3.01$ & $15.60 \pm 3.38$ & $5.40 \pm 3.01$ & $0\%$ & $\mathbf{0.666} \pm 0.027$ & $\mathbf{0.780}$ & $128.46 \pm 4.53$ \\
+ & Shared & OFF & $-82040.5 \pm 1003.1$ & $11.20 \pm 0.75$ & $12.20 \pm 0.75$ & $\mathbf{1.20}$ & $\mathbf{20\%}$ & $0.617 \pm 0.032$ & $0.741 \pm 0.017$ & $53.65 \pm 1.44$ \\
+ & Shared & ON & $-79827.2 \pm 1556.4$ & $11.80 \pm 0.75$ & $11.80 \pm 0.75$ & $1.80 \pm 0.75$ & $0\%$ & $0.625 \pm 0.062$ & $0.747 \pm 0.032$ & $\mathbf{50.95} \pm 1.22$ \\
 \bottomrule
 \end{tabular}%
 }
 \end{table}
 
-\subsection{Full-Dimensional Spherical Embeddings with von Mises--Fisher Atoms}
-\label{app:vmf_exp}
-
-Table~\ref{tab:app_vmf_full} reports full 10-seed ($42$--$51$) SVI results directly in $p = 768$ L2-normalized embedding dimensions using conjugate von Mises--Fisher (vMF) atoms under the Table~\ref{tab:app_hparams} protocols. On \textsc{CIFAR-10} ($\kappa = 20$), removing PCA-16 projection yields substantial gains across all separation metrics for MFM-SVI: mean $\mathrm{ARI}$ rises from $0.753 \pm 0.050$ to $\mathbf{0.815 \pm 0.044}$ and $\mathrm{AMI}$ from $0.846 \pm 0.027$ to $\mathbf{0.871 \pm 0.017}$ (with lower seed-to-seed variance), while $\mathbb{E}[K_+] = 13.40 \pm 1.84$ cleanly avoids both DP-SVI under-clustering ($6.50 \pm 1.27$, $\mathrm{ARI} = 0.542$) and SFM-SVI over-segmentation ($17.17$--$17.20$, $\mathrm{ARI} = 0.761$). Across the 10 seeds, MFM-SVI concentrates $100\%$ of its mean $q(K)$ mass in $K \in \{10, 12, 13, 15, 16\}$ with modes at $K \in \{13, 15\}$ ($0.300$ each).
-
-On \textsc{DBPedia-14} ($N = 560{,}000$, $p = 768$), the empirical within-class resultant lengths are higher and more variable across text topics than on \textsc{CIFAR-10}. Choosing the $K_{\mathrm{true}}$-calibrated concentration $\kappa = 37$ places MFM-SVI at $\mathbb{E}[K_+] = 15.30 \pm 5.31$ (lowest $\mathrm{MAE} = 4.30$, $20\%$ exact recovery, and mean $q(K)$ mode at $K_{\mathrm{true}} = 14$ with $0.200$ mass and $100\%$ mass in $K \in [8, 23]$), outperforming DP-SVI ($8.70 \pm 1.44$, $0\%$ exact, $\mathrm{ARI} = 0.294$) and both SFM-SVI baselines ($16.10$, $0\%$ exact, $\mathrm{ARI} = 0.409$) on every metric. Notably, exploratory 2-seed pilots at higher concentration values reveal a shared-$\kappa$ granularity trade-off on \textsc{DBPedia-14}: increasing $\kappa$ from $37$ to $52$ and $300$ increases topic separation monotonically up to $\mathrm{ARI} = 0.673$ and $\mathrm{AMI} = 0.808$ in $40.6\ist\text{s}$ per seed (exceeding PCA-20 Gaussian MFM's $0.552$ / $0.740$), at the expense of splitting broad text topics into $\mathbb{E}[K_+] \approx 24.5$--$27.0$ spherical caps. Adapting component-specific concentration parameters $\kappa_k$ inside the exponential-family hierarchy is a natural direction to resolve this trade-off.
+\paragraph{Truncation-Ceiling $T$ Scaling.}
+Table~\ref{tab:app_ablation_truncT} provides the full numerical results underlying Figure~\ref{fig:truncation_T}. Across $T \in \{15, 25, 40, 60, 80\}$, the empirical log--log runtime scaling exponent of shared-Dirichlet MFM-SVI is $1.05$ (matching SFM-SVI's $1.06$), confirming linear $\mathcal{O}(T)$ scaling. Note that SFM-SVI attains higher ARI only at $T = 15$ because the tight ceiling ($1.5 K_{\mathrm{true}}$) artificially prevents its over-segmentation; as soon as $T$ is set conservatively ($T \ge 25$), SFM-SVI inflates to $24$--$30$ clusters while MFM-SVI remains stable near $K_{\mathrm{true}} = 10$.
 
 \begin{table}[h!]
 \centering
-\caption{Full 10-seed SVI results (mean $\pm$ 1 SD across seeds $42$--$51$) on raw $p = 768$-dimensional L2-normalized embeddings with conjugate von Mises--Fisher (vMF) component atoms.}
-\label{tab:app_vmf_full}
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{llccccccc}
+\caption{Full numerical results for the truncation-ceiling $T$ sweep on \textsc{Pendigits} ($K_{\mathrm{true}} = 10$, 5 seeds, $8$ restarts $\times$ $500$ iterations), corresponding to Figure~\ref{fig:truncation_T}.}
+\label{tab:app_ablation_truncT}
+\small
+\begin{tabular}{clcccccc}
 \toprule
-Benchmark ($K_{\mathrm{true}}, \kappa$) & Method & $\mathbb{E}[K_+]$ & $\mathrm{MAE}(K_+)$ & Exact (\%) & ARI & AMI & NMI & Time (s) \\
+$T$ & Method & $\mathbb{E}[K_+]$ & $\mathrm{MAE}(K_+)$ & ARI & AMI & Time (s) & ms / iter \\
 \midrule
-\textsc{CIFAR-10} ($10, \kappa = 20$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $13.40 \pm 1.84$ & $\mathbf{3.40}$ & $\mathbf{10\%}$ & $\mathbf{0.815} \boldsymbol{\pm} \mathbf{0.044}$ & $\mathbf{0.871} \boldsymbol{\pm} \mathbf{0.017}$ & $\mathbf{0.871} \boldsymbol{\pm} \mathbf{0.017}$ & $84.1 \pm 8.9$ \\
- & DP-SVI & $6.50 \pm 1.27$ & $3.50$ & $0\%$ & $0.542 \pm 0.138$ & $0.755 \pm 0.062$ & $0.755 \pm 0.062$ & $81.5 \pm 9.0$ \\
- & SFM-SVI ($e_0 = 0.01$) & $17.17 \pm 2.45$ & $7.17$ & $0\%$ & $0.761 \pm 0.039$ & $0.845 \pm 0.016$ & $0.845 \pm 0.016$ & $83.2 \pm 9.7$ \\
- & SFM-SVI ($e_0 = 1.0$) & $17.20 \pm 2.45$ & $7.20$ & $0\%$ & $0.760 \pm 0.039$ & $0.845 \pm 0.016$ & $0.845 \pm 0.016$ & $81.1 \pm 8.5$ \\
+$15$ & MFM-SVI & $8.60 \pm 0.80$ & $\mathbf{1.40}$ & $0.530 \pm 0.025$ & $0.691$ & $23.98 \pm 0.21$ & $6.00$ \\
+ & DP-SVI & $6.40 \pm 0.49$ & $3.60$ & $0.448 \pm 0.037$ & $0.633$ & $22.99 \pm 0.99$ & $5.75$ \\
+ & SFM-SVI ($e_0 = 0.01$) & $15.00 \pm 0.00$ & $5.00$ & $\mathbf{0.677} \pm 0.035$ & $\mathbf{0.778}$ & $23.49 \pm 0.85$ & $5.87$ \\
 \midrule
-\textsc{DBPedia-14} ($14, \kappa = 37$) & \textcolor{red}{\textbf{MFM-SVI (proposed)}} & $15.30 \pm 5.31$ & $\mathbf{4.30}$ & $\mathbf{20\%}$ & $\mathbf{0.430} \boldsymbol{\pm} \mathbf{0.087}$ & $\mathbf{0.684} \boldsymbol{\pm} \mathbf{0.052}$ & $\mathbf{0.685} \boldsymbol{\pm} \mathbf{0.052}$ & $128.5 \pm 4.0$ \\
- & DP-SVI & $8.70 \pm 1.44$ & $5.30$ & $0\%$ & $0.294 \pm 0.058$ & $0.607 \pm 0.025$ & $0.607 \pm 0.025$ & $123.5 \pm 5.5$ \\
- & SFM-SVI ($e_0 = 0.01$) & $16.10 \pm 6.24$ & $5.30$ & $0\%$ & $0.409 \pm 0.076$ & $0.673 \pm 0.046$ & $0.673 \pm 0.046$ & $121.7 \pm 3.3$ \\
- & SFM-SVI ($e_0 = 1.0$) & $16.10 \pm 6.24$ & $5.30$ & $0\%$ & $0.409 \pm 0.076$ & $0.673 \pm 0.046$ & $0.673 \pm 0.046$ & $121.3 \pm 2.9$ \\
+$25$ & MFM-SVI & $\mathbf{10.20} \pm 0.75$ & $\mathbf{0.60}$ & $0.598 \pm 0.032$ & $0.734$ & $37.07 \pm 1.11$ & $9.27$ \\
+ & DP-SVI & $6.00 \pm 0.00$ & $4.00$ & $0.416 \pm 0.042$ & $0.612$ & $35.00 \pm 1.00$ & $8.75$ \\
+ & SFM-SVI ($e_0 = 0.01$) & $24.20 \pm 0.40$ & $14.20$ & $\mathbf{0.602} \pm 0.028$ & $\mathbf{0.762}$ & $37.22 \pm 1.30$ & $9.30$ \\
+\midrule
+$40$ & MFM-SVI & $\mathbf{13.20} \pm 1.33$ & $\mathbf{3.20}$ & $\mathbf{0.618} \pm 0.023$ & $0.747$ & $59.22 \pm 3.89$ & $14.80$ \\
+ & DP-SVI & $5.60 \pm 0.49$ & $4.40$ & $0.438 \pm 0.036$ & $0.636$ & $55.03 \pm 2.66$ & $13.76$ \\
+ & SFM-SVI ($e_0 = 0.01$) & $29.79 \pm 1.49$ & $19.79$ & $0.577 \pm 0.022$ & $\mathbf{0.763}$ & $57.87 \pm 3.27$ & $14.47$ \\
+\midrule
+$60$ & MFM-SVI & $\mathbf{11.80} \pm 1.47$ & $\mathbf{1.80}$ & $\mathbf{0.588} \pm 0.048$ & $0.733$ & $87.32 \pm 2.43$ & $21.83$ \\
+ & DP-SVI & $6.00 \pm 0.00$ & $4.00$ & $0.421 \pm 0.020$ & $0.613$ & $83.88 \pm 2.20$ & $20.97$ \\
+ & SFM-SVI ($e_0 = 0.01$) & $30.00 \pm 1.90$ & $20.00$ & $0.558 \pm 0.030$ & $\mathbf{0.745}$ & $89.16 \pm 3.39$ & $22.29$ \\
+\midrule
+$80$ & MFM-SVI & $\mathbf{12.60} \pm 0.80$ & $\mathbf{2.60}$ & $\mathbf{0.622} \pm 0.037$ & $0.748$ & $147.24 \pm 5.35$ & $36.81$ \\
+ & DP-SVI & $5.80 \pm 0.40$ & $4.20$ & $0.440 \pm 0.036$ & $0.634$ & $150.48 \pm 1.36$ & $37.62$ \\
+ & SFM-SVI ($e_0 = 0.01$) & $27.19 \pm 0.75$ & $17.19$ & $0.576 \pm 0.024$ & $\mathbf{0.753}$ & $145.10 \pm 2.85$ & $36.28$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Dynamic ($\alpha_\eta/K$) vs.\ Static ($\gamma$) Weight Scaling and Random Concentration.}
+\label{app:ablation_dyn_stat}
+To supplement Table~\ref{tab:main_ablation_dyn_stat} (Section~\ref{sec:ablation_dyn_stat}), Table~\ref{tab:app_ablation_dyn_stat} presents the full 5-benchmark, 7-variant ablation crossing dynamic ($\alpha_\eta/K$) versus static ($\gamma$; \citealt{Miller2018}) Dirichlet scaling with random $\mathcal{G}(1, 0.3)$ versus fixed concentration. All CAVI benchmarks use separate-Dirichlet CAVI, while \textsc{Pendigits} uses shared-Dirichlet SVI. The \textsc{Imbal6} synthetic DGP ($p = 2$, $N = 600$, $K_{\mathrm{true}} = 6$, $T = 20$) draws clusters from a $\sim 19{:}1$ geometric weight vector $\bm{\eta} = (0.48, 0.25, 0.13, 0.07, 0.045, 0.025)$ around circular radii $3.8$--$4.4$ with rotated anisotropic covariances of eigenvalues $(1.10, 0.55)$ down to $(0.40, 0.30)$. For the random-static comparator \texttt{stat\_rand} ($\bm{\eta}^{(\kappa)} \mid \kappa, \gamma \sim \mathcal{D}_\kappa(\gamma)$ with $\gamma \sim \mathcal{G}(a_0, b_0)$), we apply the same shift-and-linearize identity $\log\Gamma(x) = \log\Gamma(x + 1) - \log x$ to $\log\Gamma(\kappa\gamma) - \kappa\log\Gamma(\gamma) = (\kappa - 1)\log\gamma - \log\kappa + \log\Gamma(\kappa\gamma + 1) - \kappa\log\Gamma(\gamma + 1)$ and linearize around $\bar{\gamma} = \mathbb{E}_q[\gamma]$, yielding $\hat{a}_\gamma = a_0 + \mathbb{E}_q[K] - 1$ and $\hat{b}_\gamma = b_0 - \sum_\kappa \pi_\kappa \big[\kappa(\psi(\kappa\bar{\gamma}+1) - \psi(\bar{\gamma}+1)) + \sum_k \mathbb{E}[\log \eta_k^{(\kappa)}]\big]$.
+
+Across all five benchmarks, \texttt{dyn\_rand} matches fixed-$\alpha_\eta$ dynamic MFM wall-clock runtime ($10.6\ist\text{s}$ vs.\ $9.4\text{--}9.9\ist\text{s}$ on \textsc{Hetero8}; $25.3\ist\text{s}$ vs.\ $23.7\text{--}23.8\ist\text{s}$ on \textsc{Thyroid}; $98.6\ist\text{s}$ vs.\ $96.0\text{--}99.3\ist\text{s}$ on \textsc{Pendigits}) while running $30\%$--$40\%$ faster than \texttt{stat\_rand} on \textsc{Hetero8} ($10.6\ist\text{s}$ vs.\ $17.7\ist\text{s}$) and \textsc{Imbal6} ($72.9\ist\text{s}$ vs.\ $103.4\ist\text{s}$). On \textsc{Imbal6}, \texttt{dyn\_rand} recovers $\mathbb{E}[K_+] = 6.30$ while $\mathrm{mode}(q(K)) = 9.00$ ($\hat{\alpha}_\eta = 2.80$), directly mirroring the empty-component behavior of dynamic MFM MCMC under skewed cluster weights. By contrast, hand-tuned sparse static \texttt{stat\_fix\_005} ($\gamma = 0.05$) incurs a systematic ELBO penalty across every dataset ($-11.1$ nats on \textsc{Hetero8}, $-4.0$ on \textsc{Thyroid}, $-9.2$ on \textsc{Soil}-$t$, $-20.5$ on \textsc{Pendigits}) and introduces spurious clusters on \textsc{Thyroid} ($100\% \to 90\%$ exact).
+
+\begin{table}[h!]
+\centering
+\caption{Full $2 \times 2$ methodological ablation across five benchmarks (10 trials on CAVI benchmarks, 5 seeds on \textsc{Pendigits}). $\mathrm{BalAcc}$ denotes Hungarian-matched balanced accuracy; $\hat{\alpha}/\hat{\gamma}$ reports the learned posterior mean $\mathbb{E}_q[\alpha_\eta]$ (or $\mathbb{E}_q[\gamma]$) for random variants and the fixed setting otherwise.}
+\label{tab:app_ablation_dyn_stat}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lllcccccccc}
+\toprule
+Benchmark & Prior & Concentration & $\mathbb{E}[K_+]$ & $\mathrm{MAE}(K_+)$ & Exact (\%) & ARI & AMI & BalAcc & $\hat{\alpha}$ / $\hat{\gamma}$ \\
+\midrule
+\textsc{Hetero8} (CAVI-sep, $K=8, T=25$) & \textbf{Dynamic ($\alpha_\eta/K$)} & \textbf{Random $\mathrm{Ga}(1,0.3)$} & $8.10 \pm 0.30$ & $0.10$ & 90\% & $0.988 \pm 0.007$ & $0.986$ & $0.994$ & $11.74$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=10/3$ & $8.00 \pm 0.00$ & $\mathbf{0.00}$ & 100\% & $\mathbf{0.988} \pm 0.008$ & $\mathbf{0.987}$ & $\mathbf{0.994}$ & $3.33$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=1$ & $7.90 \pm 0.30$ & $0.10$ & 90\% & $0.974 \pm 0.044$ & $0.981$ & $0.981$ & $1.00$ \\
+ & Static ($\gamma$) & Random $\mathrm{Ga}(1,0.3)$ & $8.60 \pm 0.66$ & $0.60$ & 50\% & $0.971 \pm 0.024$ & $0.977$ & $0.977$ & $6.64$ \\
+ & Static ($\gamma$) & Fixed $\gamma=4$ & $8.60 \pm 0.49$ & $0.60$ & 40\% & $0.975 \pm 0.016$ & $0.978$ & $0.983$ & $4.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=1$ & $8.10 \pm 0.30$ & $0.10$ & 90\% & $0.988 \pm 0.007$ & $0.986$ & $0.994$ & $1.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=0.05$ & $8.00 \pm 0.00$ & $\mathbf{0.00}$ & 100\% & $\mathbf{0.988} \pm 0.008$ & $\mathbf{0.987}$ & $\mathbf{0.994}$ & $0.05$ \\
+\midrule
+\textsc{Imbal6} (CAVI-sep, $K=6, T=20$) & \textbf{Dynamic ($\alpha_\eta/K$)} & \textbf{Random $\mathrm{Ga}(1,0.3)$} & $6.30 \pm 0.64$ & $0.30$ & 80\% & $0.916 \pm 0.089$ & $0.931$ & $0.979$ & $2.80$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=10/3$ & $6.30 \pm 0.64$ & $0.30$ & 80\% & $0.917 \pm 0.087$ & $0.931$ & $0.979$ & $3.33$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=1$ & $6.29 \pm 0.62$ & $0.29$ & 80\% & $\mathbf{0.942} \pm 0.057$ & $\mathbf{0.939}$ & $\mathbf{0.984}$ & $1.00$ \\
+ & Static ($\gamma$) & Random $\mathrm{Ga}(1,0.3)$ & $7.00 \pm 1.10$ & $1.20$ & 30\% & $0.840 \pm 0.135$ & $0.886$ & $0.916$ & $1.43$ \\
+ & Static ($\gamma$) & Fixed $\gamma=4$ & $7.50 \pm 1.12$ & $1.70$ & 10\% & $0.694 \pm 0.105$ & $0.833$ & $0.858$ & $4.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=1$ & $7.00 \pm 0.63$ & $1.00$ & 20\% & $0.887 \pm 0.084$ & $0.908$ & $0.964$ & $1.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=0.05$ & $6.29 \pm 0.62$ & $\mathbf{0.29}$ & 80\% & $\mathbf{0.942} \pm 0.057$ & $\mathbf{0.939}$ & $\mathbf{0.984}$ & $0.05$ \\
+\midrule
+\textsc{Thyroid} (CAVI-sep, $K=3, T=20$) & \textbf{Dynamic ($\alpha_\eta/K$)} & \textbf{Random $\mathrm{Ga}(1,0.3)$} & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & 100\% & $\mathbf{0.878} \pm 0.000$ & $\mathbf{0.809}$ & $\mathbf{0.947}$ & $3.66$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=10/3$ & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & 100\% & $\mathbf{0.878} \pm 0.000$ & $\mathbf{0.809}$ & $\mathbf{0.947}$ & $3.33$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=1$ & $3.10 \pm 0.30$ & $0.10$ & 90\% & $0.876 \pm 0.007$ & $0.805$ & $0.944$ & $1.00$ \\
+ & Static ($\gamma$) & Random $\mathrm{Ga}(1,0.3)$ & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & 100\% & $\mathbf{0.878} \pm 0.000$ & $\mathbf{0.809}$ & $\mathbf{0.947}$ & $1.84$ \\
+ & Static ($\gamma$) & Fixed $\gamma=4$ & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & 100\% & $\mathbf{0.878} \pm 0.000$ & $\mathbf{0.809}$ & $\mathbf{0.947}$ & $4.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=1$ & $3.00 \pm 0.00$ & $\mathbf{0.00}$ & 100\% & $\mathbf{0.878} \pm 0.000$ & $\mathbf{0.809}$ & $\mathbf{0.947}$ & $1.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=0.05$ & $3.10 \pm 0.30$ & $0.10$ & 90\% & $0.876 \pm 0.007$ & $0.805$ & $0.944$ & $0.05$ \\
+\midrule
+\textsc{Soil} (CAVI-sep $t$, $K=6, T=20$) & \textbf{Dynamic ($\alpha_\eta/K$)} & \textbf{Random $\mathrm{Ga}(1,0.3)$} & $5.70 \pm 0.78$ & $0.70$ & 30\% & $0.606 \pm 0.081$ & $0.673$ & $0.703$ & $8.92$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=10/3$ & $5.70 \pm 0.78$ & $0.70$ & 30\% & $0.605 \pm 0.081$ & $0.674$ & $0.701$ & $3.33$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=1$ & $5.60 \pm 0.66$ & $\mathbf{0.60}$ & 40\% & $\mathbf{0.608} \pm 0.079$ & $\mathbf{0.677}$ & $0.702$ & $1.00$ \\
+ & Static ($\gamma$) & Random $\mathrm{Ga}(1,0.3)$ & $5.90 \pm 0.83$ & $0.70$ & 30\% & $0.602 \pm 0.078$ & $0.670$ & $\mathbf{0.703}$ & $3.97$ \\
+ & Static ($\gamma$) & Fixed $\gamma=4$ & $5.90 \pm 0.83$ & $0.70$ & 30\% & $0.602 \pm 0.079$ & $0.670$ & $0.703$ & $4.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=1$ & $5.70 \pm 0.78$ & $0.70$ & 30\% & $0.605 \pm 0.081$ & $0.673$ & $0.701$ & $1.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=0.05$ & $5.70 \pm 0.78$ & $0.70$ & 30\% & $0.604 \pm 0.082$ & $0.674$ & $0.699$ & $0.05$ \\
+\midrule
+\textsc{Pendigits} (SVI-shared, $K=10, T=35$) & \textbf{Dynamic ($\alpha_\eta/K$)} & \textbf{Random $\mathrm{Ga}(1,0.3)$} & $11.60 \pm 0.80$ & $1.60$ & 0\% & $0.628 \pm 0.057$ & $0.749$ & $0.719$ & $15.70$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=10/3$ & $11.60 \pm 0.80$ & $1.60$ & 0\% & $0.629 \pm 0.057$ & $\mathbf{0.749}$ & $0.719$ & $3.33$ \\
+ & Dynamic ($\alpha_\eta/K$) & Fixed $\alpha_\eta=1$ & $11.60 \pm 0.80$ & $1.60$ & 0\% & $0.628 \pm 0.057$ & $0.749$ & $0.718$ & $1.00$ \\
+ & Static ($\gamma$) & Random $\mathrm{Ga}(1,0.3)$ & $11.40 \pm 1.02$ & $\mathbf{1.40}$ & 20\% & $\mathbf{0.632} \pm 0.044$ & $0.748$ & $\mathbf{0.729}$ & $4.97$ \\
+ & Static ($\gamma$) & Fixed $\gamma=4$ & $11.60 \pm 0.80$ & $1.60$ & 0\% & $0.606 \pm 0.052$ & $0.736$ & $0.689$ & $4.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=1$ & $11.60 \pm 0.80$ & $1.60$ & 0\% & $0.626 \pm 0.060$ & $0.746$ & $0.714$ & $1.00$ \\
+ & Static ($\gamma$) & Fixed $\gamma=0.05$ & $11.60 \pm 0.80$ & $1.60$ & 0\% & $0.628 \pm 0.057$ & $0.749$ & $0.718$ & $0.05$ \\
 \bottomrule
 \end{tabular}%
 }
 \end{table}
 
-\subsection{Diagnostic Analysis of Failure Modes and Variational Dispersion}
+\subsection{Gaussian Precision Hyperprior Scale $s_G$ Sensitivity on Pendigits}
+\label{app:sg_sensitivity}
+
+Table~\ref{tab:app_sg_pendigits} documents the sensitivity of MFM-SVI, DP-SVI, and SFM-SVI ($e_0 = 0.01$) to the Wishart precision hyperprior scale $s_G \in \{2, 5, 12, 20, 50, 100\}$ in \eqref{eq:app_G0} on 10D PCA \textsc{Pendigits} ($K_{\mathrm{true}} = 10$, $T = 35$, 8 restarts, 3 seeds; Euclidean Silhouette \texttt{Sil} evaluated strictly on a $3{,}000$-point training subsample). Because $\bm{G}_0 \propto s_G\,\mathrm{diag}(\bm{R}_0^{-2})$ encodes a prior belief that within-cluster variance is roughly $1/s_G$ of the squared data range, the default $s_G = 100$ of \citet{SFS2021} forces overly tight covariances on 10D PCA features, causing every method to over-split ($K_+ = 26.00$ MFM, $23.00$ DP, $33.00$ SFM) and degrading both ARI and Silhouette. Across the sensible scale range $s_G \in [2, 20]$, MFM-SVI dominates matched baselines: at the paper setting $s_G = 5$, MFM-SVI attains the highest overall Euclidean Silhouette ($0.238$), recovers $K_+ = 11.67 \pm 0.94$ ($\mathrm{MAE} = 1.67$), and reaches $\mathrm{ARI} = 0.616$ (vs.\ $0.426$ DP and $0.592$ SFM); at $s_G = 20$, MFM-SVI achieves $\mathrm{ARI} = 0.636$ ($\mathrm{StabARI} = 0.763$), outperforming DP ($0.569$) by $+6.7$ ARI and SFM ($0.512$) by $+12.4$ ARI. Under per-method unsupervised Euclidean Silhouette selection, MFM-SVI ($s_G = 5$, $\mathrm{Sil} = 0.238$, $\mathrm{ARI} = 0.616$) achieves the highest Silhouette and tightest cardinality near $K_{\mathrm{true}} = 10$, whereas DP-SVI selects $s_G = 50$ ($\mathrm{Sil} = 0.219$, $K_+ = 18.67$, $\mathrm{ARI} = 0.632$) and SFM-SVI selects $s_G = 2$ ($\mathrm{Sil} = 0.220$, $K_+ = 24.62$, $\mathrm{ARI} = 0.585$).
+
+\begin{table}[h!]
+\centering
+\caption{Wishart precision hyperprior scale $s_G$ sweep on \textsc{Pendigits} ($K_{\mathrm{true}} = 10$, $T = 35$, 8 restarts, 3 seeds). Entries report $\mathbb{E}[K_+]$ / ARI / training Euclidean Silhouette (\texttt{Sil}). Bold highlights the best ARI/Sil per row and exact/closest $K_+$.}
+\label{tab:app_sg_pendigits}
+\small
+\begin{tabular}{cccc}
+\toprule
+$s_G$ & MFM-SVI ($K_+$ / ARI / Sil) & DP-SVI ($K_+$ / ARI / Sil) & SFM-SVI ($0.01$) ($K_+$ / ARI / Sil) \\
+\midrule
+$2$ & $\mathbf{8.00}$ / $0.484$ / $0.195$ & $4.33$ / $0.378$ / $0.163$ & $24.62$ / $\mathbf{0.585}$ / $\mathbf{0.220}$ \\
+$5$ (paper) & $\mathbf{11.67}$ / $\mathbf{0.616}$ / $\mathbf{0.238}$ & $6.00$ / $0.426$ / $0.175$ & $27.62$ / $0.592$ / $0.207$ \\
+$12$ & $16.00$ / $\mathbf{0.629}$ / $\mathbf{0.234}$ & $\mathbf{8.67}$ / $0.523$ / $0.204$ & $30.67$ / $0.522$ / $0.189$ \\
+$20$ & $19.67$ / $\mathbf{0.636}$ / $\mathbf{0.235}$ & $\mathbf{10.67}$ / $0.569$ / $0.216$ & $31.55$ / $0.512$ / $0.182$ \\
+$50$ & $23.11$ / $0.544$ / $0.200$ & $\mathbf{18.67}$ / $\mathbf{0.632}$ / $\mathbf{0.219}$ & $31.42$ / $0.472$ / $0.180$ \\
+$100$ (FS21) & $26.00$ / $0.535$ / $0.190$ & $\mathbf{23.00}$ / $\mathbf{0.588}$ / $\mathbf{0.198}$ & $33.00$ / $0.490$ / $0.162$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Spherical vMF Embedding Geometry, Concentration Selection, and Density Diagnostic}
+\label{app:vmf_diagnostics}
+
+Pretrained neural embeddings often occupy a narrow anisotropic cone on $\mathbb{S}^{p-1}$ rather than filling the sphere isotropically. On raw $\ell_2$-normalized \textsc{DBPedia-14} BGE embeddings, the global resultant length is $R_{\mathrm{global}} = 0.6166$ (mean pairwise cosine similarity $0.3795$); on raw \textsc{CIFAR-10} DINOv2 embeddings, $R_{\mathrm{global}} = 0.3083$ (mean pairwise cosine $0.0954$). Subtracting the training-split mean before $\ell_2$ normalization eliminates this global cone cleanly ($R_{\mathrm{global}} = 0.0051$ on \textsc{DBPedia-14}, $0.0116$ on \textsc{CIFAR-10}; mean pairwise cosine $\approx 0.0000$). Furthermore, because the empirical within-class MLE concentration scales linearly with dimension ($\kappa_{\mathrm{MLE}} \approx p\bar{R}/(1 - \bar{R}^2) \in [259, 572]$ in $p = 768$), fixing a moderate concentration $\kappa \in [10, 20]$ acts as a natural likelihood tempering against fine-grained sub-topic splitting under model misspecification.
+
+\paragraph{Zero-leakage Cosine Silhouette $\kappa$ selection and failure of ELBO/ICL.}
+To validate $\kappa$ without test-label leakage and test fairness across methods, we swept $\kappa \in \{5, 8, 10, 12, 15, 20, 25, 30(, 40)\}$ with $10$ restarts across $3$ seeds (\texttt{mode=center}, $p=768$) and evaluated unsupervised Cosine Silhouette (\texttt{CosSil}) strictly on a fixed training subsample. For MFM-SVI, \texttt{CosSil} peaks cleanly at $\kappa = 15$ on \textsc{CIFAR-10} ($0.164$) and $\kappa = 12$ on \textsc{DBPedia-14} ($0.0761$), independently confirming the semantic clustering regime. By contrast, both the ELBO and variational $\mathrm{ICL}/N = \mathrm{ELBO}/N - \bar{\mathcal{H}}[q(S_n)]$ increase strictly monotonically from $\kappa = 5$ to $40$ on both datasets while MFM-SVI's allocation entropy $\bar{\mathcal{H}}[q(S_n)]$ collapses monotonically toward zero ($1.06 \to 0.13$ on \textsc{CIFAR-10}; $1.08 \to 0.30$ on \textsc{DBPedia-14}) because $\kappa$ acts as an inverse softmax temperature. As shown by \citet{Cai2021}, when isotropic mixture components are misspecified for anisotropic neural embeddings, marginal-likelihood criteria (ELBO, ICL, or unconstrained learned $\kappa$) target fine-grained density estimation rather than coarse semantic clustering, splitting semantic classes into geometric sub-clusters (with maximum inter-centroid cosine similarity \texttt{MaxCentCos} rising to $0.75$--$0.80$). Scale-free geometric metrics (\texttt{CosSil} and cross-seed partition stability \texttt{StabARI}) instead peak in the semantic regime.
+
+Table~\ref{tab:app_vmf_cossil} compares every method at its own training-\texttt{CosSil}-selected $\kappa$. Even without matching $\kappa$, MFM-SVI outperforms DP-SVI by $+7.4$ ARI on \textsc{CIFAR-10} and $+10.5$ ARI on \textsc{DBPedia-14}, and outperforms SFM-SVI ($e_0 = 0.01$) by $+5.0$ ARI on \textsc{CIFAR-10} and $+11.2$ ARI on \textsc{DBPedia-14}, while attaining the highest \texttt{StabARI} on both datasets (and outperforming every baseline at every $\kappa$ on \textsc{CIFAR-10}). On \textsc{DBPedia-14}, DP-SVI can reach $\mathrm{ARI} = 0.695$ at $\kappa = 25$ if tuned with an oracle on test labels, but its training \texttt{CosSil} drops sharply to $0.0656$ there, preventing unsupervised selection. Table~\ref{tab:app_vmf_sweep} additionally summarizes the 3-seed preprocessing and $\kappa$ ablation.
+
+\paragraph{Learned-$\kappa$ density diagnostic.}
+When \texttt{learn\_shared\_kappa=True} is enabled in $p = 768$ (untempered density-estimation regime), MFM-SVI beats DP-SVI in held-out predictive log-likelihood (PLL) on $20/20$ seeds across \textsc{CIFAR-10} and \textsc{DBPedia-14} while never saturating the truncation ceiling $T$ (unlike SFM-SVI), confirming stronger variational inference even outside the clustering-tempered regime.
+
+\begin{table}[h!]
+\centering
+\caption{Per-method unsupervised \texttt{CosSil}-optimal $\kappa$ fairness check (10-restart vMF sweeps, \texttt{mode=center}, $p = 768$, 3 seeds). Training \texttt{CosSil} is evaluated strictly on a training subsample with zero test-label leakage.}
+\label{tab:app_vmf_cossil}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llcccccc}
+\toprule
+Dataset ($K_{\mathrm{true}}$) & Method & \texttt{CosSil}-Selected $\kappa$ & \texttt{CosSil} & $\mathbb{E}[K_+]$ & ARI & AMI & \texttt{StabARI} \\
+\midrule
+\textsc{CIFAR-10} ($10$) & \textbf{MFM-SVI (proposed)} & $\kappa = 15$ & $\mathbf{0.164}$ & $13.67 \pm 0.47$ & $\mathbf{0.850} \pm 0.016$ & $\mathbf{0.886}$ & $\mathbf{0.929}$ \\
+ & DP-SVI & $\kappa = 30$ & $0.154$ & $10.67 \pm 1.25$ & $0.776 \pm 0.039$ & $0.857$ & $0.716$ \\
+ & SFM-SVI ($0.01$) & $\kappa = 12$ & $0.149$ & $16.22 \pm 0.88$ & $0.800 \pm 0.041$ & $0.863$ & $0.812$ \\
+\midrule
+\textsc{DBPedia-14} ($14$) & \textbf{MFM-SVI (proposed)} & $\kappa = 12$ & $0.0761$ & $20.33 \pm 2.62$ & $\mathbf{0.669} \pm 0.010$ & $\mathbf{0.789}$ & $\mathbf{0.844}$ \\
+ & DP-SVI & $\kappa = 15$ & $\mathbf{0.0770}$ & $9.67 \pm 0.47$ & $0.564 \pm 0.052$ & $0.752$ & $0.703$ \\
+ & SFM-SVI ($0.01$) & $\kappa = 10$ & $0.0690$ & $33.11 \pm 12.09$ & $0.557 \pm 0.025$ & $0.726$ & $0.595$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[h!]
+\centering
+\caption{3-seed vMF preprocessing and concentration ($\kappa$) sensitivity on \textsc{CIFAR-10} ($K_{\mathrm{true}} = 10$) and \textsc{DBPedia-14} ($K_{\mathrm{true}} = 14$). \texttt{center} subtracts the training-split mean before $\ell_2$ normalization; \texttt{abtt1} additionally projects out the top training principal component.}
+\label{tab:app_vmf_sweep}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llccccccccc}
+\toprule
+Dataset & Setting & MFM $\mathbb{E}[K_+]$ & MFM ARI & MFM AMI & DP $\mathbb{E}[K_+]$ & DP ARI & SFM ($0.01$) $\mathbb{E}[K_+]$ & SFM ($0.01$) ARI \\
+\midrule
+\textsc{CIFAR-10} & \texttt{raw}, $\kappa = 20$ & $13.67 \pm 1.70$ & $0.805$ & $0.866$ & $5.67 \pm 0.47$ & $0.412$ & $19.00 \pm 0.82$ & $0.737$ \\
+ & \texttt{center}, $\kappa = 15$ & $\mathbf{13.00} \pm 0.82$ & $\mathbf{0.860}$ & $\mathbf{0.892}$ & $6.34 \pm 0.94$ & $0.560$ & $17.44 \pm 1.73$ & $0.776$ \\
+ & \texttt{center}, $\kappa = 20$ & $14.33 \pm 1.25$ & $0.841$ & $0.882$ & $8.01 \pm 0.82$ & $0.674$ & $22.00 \pm 4.08$ & $0.706$ \\
+ & \texttt{center}, $\kappa = 25$ & $19.00 \pm 2.16$ & $0.742$ & $0.837$ & $9.34 \pm 1.25$ & $0.739$ & $23.67 \pm 4.92$ & $0.664$ \\
+\midrule
+\textsc{DBPedia-14} & \texttt{center}, $\kappa = 10$ & $17.00 \pm 1.41$ & $0.612$ & $0.763$ & $6.67 \pm 0.47$ & $0.426$ & $21.54 \pm 3.48$ & $0.634$ \\
+ & \texttt{center}, $\kappa = 12$ (chosen) & $19.00 \pm 0.82$ & $0.639$ & $0.779$ & $7.33 \pm 0.47$ & $0.492$ & $29.02 \pm 7.81$ & $0.635$ \\
+ & \texttt{center}, $\kappa = 15$ & $23.33 \pm 1.25$ & $\mathbf{0.666}$ & $\mathbf{0.799}$ & $9.67 \pm 0.94$ & $0.586$ & $31.49 \pm 6.26$ & $0.632$ \\
+ & \texttt{center}, $\kappa = 20$ & $28.33 \pm 3.77$ & $0.628$ & $0.783$ & $12.00 \pm 0.82$ & $0.666$ & $40.00 \pm 8.16$ & $0.603$ \\
+ & \texttt{abtt1}, $\kappa = 10$ & $\mathbf{15.33} \pm 0.94$ & $0.637$ & $0.741$ & $6.67 \pm 0.47$ & $0.288$ & $22.44 \pm 6.90$ & $0.590$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Diagnostic Analysis of Failure Modes, Optimization Basins, and Dispersion}
 \label{app:diagnostics}
 
 \paragraph{Why DP-VI under-clusters at moderate and large $K_{\mathrm{true}}$.}
-Under the stick-breaking prior $V_k \sim \mathrm{Beta}(1, \alpha_{\mathrm{DP}})$ with $\alpha_{\mathrm{DP}} \sim \mathcal{G}(a_0, b_0)$, expected mixture weights decay geometrically as $\mathbb{E}[\eta_k] = \mathbb{E}[V_k] \prod_{j < k}(1 - \mathbb{E}[V_j])$. When $K_{\mathrm{true}} \le 3$ (\textsc{Thyroid}, \textsc{Fear}), the leading sticks easily accommodate all clusters. Once $K_{\mathrm{true}} \ge 6$ (\textsc{Soil}, \textsc{Zoo}, \textsc{Hetero8}, \textsc{CIFAR-10}, \textsc{Pendigits}, \textsc{DBPedia-14}, \textsc{20 Newsgroups}), however, the cumulative stick-breaking penalty on tail indices overwhelms smaller clusters or nearby components, causing DP-CAVI and DP-SVI to merge distinct populations ($4.20$ vs.\ $6$ on \textsc{Soil}; $6.80$ vs.\ $7$ on \textsc{Zoo}; $6.80$ vs.\ $8$ on \textsc{Hetero8}; $5.90$ vs.\ $10$ on \textsc{CIFAR-10}; $6.00$ vs.\ $10$ on \textsc{Pendigits}; $8.80$ vs.\ $14$ on \textsc{DBPedia-14}; $17.12$ vs.\ $20$ on \textsc{20 Newsgroups}).
+Under the stick-breaking prior $V_k \sim \mathrm{Beta}(1, \alpha_{\mathrm{DP}})$ with $\alpha_{\mathrm{DP}} \sim \mathcal{G}(a_0, b_0)$, expected mixture weights decay geometrically as $\mathbb{E}[\eta_k] = \mathbb{E}[V_k] \prod_{j < k}(1 - \mathbb{E}[V_j])$. When $K_{\mathrm{true}} \le 3$ (\textsc{Thyroid}, \textsc{Fear}), the leading sticks easily accommodate all clusters. Once $K_{\mathrm{true}} \ge 6$ (\textsc{Hetero8}, \textsc{Soil}, \textsc{CIFAR-10}, \textsc{Pendigits}, \textsc{DBPedia-14}, \textsc{PBMC-8}), however, the cumulative stick-breaking penalty on tail indices $k > 5$ overwhelms the likelihood gain of separating nearby or anisotropic clusters, causing DP-VI to merge distinct populations ($6.80$ vs.\ $8$ on \textsc{Hetero8}; $4.10$ vs.\ $6$ on \textsc{Soil}; $5.20$ vs.\ $10$ on \textsc{CIFAR-10}; $6.00$ vs.\ $10$ on \textsc{Pendigits}; $7.63$ vs.\ $14$ on \textsc{DBPedia-14}; $6.40$ vs.\ $8$ on \textsc{PBMC-8}).
 
-\paragraph{Why SFM-VI and FM-ELBO over-segment and how MFM's $q(K)$ prevents it.}
-Sparse finite mixtures rely purely on small Dirichlet concentration $e_0 \ll 1$ to empty redundant components. In variational inference with a hierarchical Wishart hyperprior $\bm{\Psi}$, this mechanism is fragile for two reasons: (i) any extra initialized atom that captures a subset of an elongated or heavy-tailed cluster immediately receives sufficient data likelihood to beat the tiny $\mathcal{O}(e_0)$ sparsity penalty, locking SFM into over-segmented local optima ($4.80$--$4.90$ clusters on \textsc{Thyroid}, $9.09$--$10.48$ on \textsc{Hetero8}, $8.00$--$10.00$ on \textsc{Soil}, $20.20$ on \textsc{CIFAR-10}, $28.50$--$28.81$ on \textsc{Pendigits}, and $35.17$ on \textsc{DBPedia-14}); and (ii) on discrete data, varying $e_0$ from $0.01$ to $1.0$ dramatically degrades $K_+$ ($2.70 \to 7.12$ on \textsc{Fear}; $7.00 \to 7.57$ on \textsc{Zoo}). Similarly, while FM-ELBO recovers $K_{\mathrm{true}}$ accurately on \textsc{Hetero8}, \textsc{Thyroid}, and \textsc{Fear}, on imbalanced discrete data (\textsc{Zoo}) its uniform Dirichlet weights merge small taxonomic classes down to $4.00$ clusters, and on skewed or large-scale real data its uniform-Dirichlet finite-mixture ELBO continues to reward splitting ($8.60$ clusters on \textsc{Soil}, and mean $\hat{K} = 36.5$, $34.2$, and $48.7$ on \textsc{CIFAR-10}, \textsc{Pendigits}, and \textsc{DBPedia-14}, with $\mathbb{E}[K_+] = 21.50$, $29.11$, and $35.29$). By contrast, dynamic MFM couples the decreasing Dirichlet concentration $\alpha_\eta / K$ with an explicit posterior $q(K)$ over model cardinality and periodic atom sorting (Section~\ref{sec:tied_sorting}): adding an extra component incurs both the prior penalty $p(K)$ and the Dirichlet normalization cost of splitting mass across $\kappa + 1$ atoms, suppressing superfluous components without sensitive $e_0$ tuning.
+\paragraph{Why SFM-VI over-segments and why $e_0 = 0.01$ and $e_0 = 1.0$ coalesce at large $N$.}
+Sparse finite mixtures rely solely on small Dirichlet concentration $e_0 \ll 1$ to empty redundant components. Under CAVI at small $N$ (\textsc{Hetero8}, \textsc{Thyroid}, \textsc{Fear}, \textsc{Soil}), SFM is both prone to over-splitting and sensitive to $e_0$ (e.g., $2.70 \to 7.12$ on \textsc{Fear} and $12.40 \to 13.10$ on \textsc{Soil} as $e_0$ increases from $0.01$ to $1.0$). At large $N$ (\textsc{CIFAR-10}, \textsc{DBPedia-14}), per-cluster soft counts ($N_k \sim 10^3$--$10^4$) completely swamp the $\mathcal{O}(1)$ difference between $e_0 = 0.01$ and $e_0 = 1.0$, causing both SFM settings to converge to virtually identical over-segmented solutions ($17.27$ vs.\ $17.64$ on \textsc{CIFAR-10}; $44.94$ vs.\ $44.98$ on \textsc{DBPedia-14}). By contrast, dynamic MFM couples the sparse scaling $\alpha_\eta / K$ with an explicit posterior $q(K)$ over model cardinality and periodic atom sorting, pruning superfluous components without sensitive $e_0$ tuning.
 
-\paragraph{Wall-clock scaling and shared-Dirichlet vs.\ separate-Dirichlet trade-off.}
-The runtimes in Tables~\ref{tab:app_cavi_full}--\ref{tab:app_ablation_tied} directly reflect the complexity bounds of Sections~\ref{sec:algorithm}--\ref{sec:tied_sorting}. On the CAVI benchmarks, MFM-CAVI delivers $4.8\times$--$46.1\times$ wall-clock speedups over the R telescoping sampler ($25.4\ist\text{s}$ vs.\ $122.8\ist\text{s}$ on \textsc{Thyroid}; $5.9\ist\text{s}$ vs.\ $239.5\ist\text{s}$ on \textsc{Hetero8}; $4.76\ist\text{s}$ vs.\ $188.5\ist\text{s}$ on \textsc{Zoo}; $1.24\ist\text{s}$ vs.\ $57.3\ist\text{s}$ on \textsc{Fear}) and $2.1\times$--$12.8\times$ speedups over FM-ELBO ($82.8\ist\text{s}$, $75.9\ist\text{s}$, $12.38\ist\text{s}$, $245.1\ist\text{s}$ vs.\ $32.5\ist\text{s}$ on \textsc{Soil}, and $2.59\ist\text{s}$ on \textsc{Fear}). Comparing single-run VI methods directly highlights the value of the shared-Dirichlet approximation: separate-Dirichlet MFM-CAVI pays the $\mathcal{O}(N T^2)$ candidate-loop factor on \textsc{Thyroid} ($25.4\ist\text{s}$ vs.\ $5.1$--$6.6\ist\text{s}$), \textsc{Fear} ($1.24\ist\text{s}$ vs.\ $0.09$--$0.15\ist\text{s}$), \textsc{Zoo} ($4.76\ist\text{s}$ vs.\ $1.45$--$1.59\ist\text{s}$), and \textsc{Soil} ($78.8\ist\text{s}$ vs.\ $20.6$--$29.5\ist\text{s}$), whereas shared-Dirichlet MFM-CAVI narrows this ratio to $1.5\times$--$1.9\times$ on \textsc{Hetero8} ($5.9\ist\text{s}$ vs.\ $3.1$--$4.0\ist\text{s}$), $1.2\times$--$1.3\times$ on \textsc{Zoo} ($1.88\ist\text{s}$ vs.\ $1.45$--$1.59\ist\text{s}$), and $1.1\times$--$1.6\times$ on \textsc{Soil} ($32.5\ist\text{s}$ vs.\ $20.6$--$29.5\ist\text{s}$). In SVI, where every benchmark uses the $\mathcal{O}(B T)$ shared-Dirichlet local step, per-iteration atom operations dominate, bringing MFM-SVI to near runtime parity with DP-SVI and SFM-SVI ($78.0\ist\text{s}$ vs.\ $71.8$--$73.0\ist\text{s}$ on \textsc{CIFAR-10}; $58.0\ist\text{s}$ vs.\ $55.7$--$57.5\ist\text{s}$ on \textsc{Pendigits}; $103.6\ist\text{s}$ vs.\ $97.5$--$97.7\ist\text{s}$ on \textsc{DBPedia-14}; $44.4\ist\text{s}$ vs.\ $37.1$--$37.7\ist\text{s}$ on \textsc{20 Newsgroups}), while outperforming the $T$-model FM-ELBO sweep ($1{,}531.8\ist\text{s}$, $1{,}136.7\ist\text{s}$, and $2{,}885.4\ist\text{s}$) by $19.6\times$--$27.8\times$.
+\paragraph{Optimization basin preservation on high-count data (\textsc{PBMC-8}).}
+On \textsc{PBMC-8}, where median library sizes are $\bar{L}_{\mathrm{tr}} \approx 1{,}067$ UMIs per cell, per-cell multinomial log-likelihoods ($\sim 10^3$ nats) dominate $\mathcal{O}(1)$ mixture-weight prior differences. Consequently, DP-SVI, SFM-SVI ($e_0 = 0.01$), and SFM-SVI ($e_0 = 1.0$) collapsed to $6$--$7$ cluster partitions across all seeds ($\mathbb{E}[K_+] = 6.40$--$6.50$, $\mathrm{ARI} = 0.643$--$0.648$, $\mathrm{PLL} = -865.82$ to $-865.72$). A bit-for-bit parity audit confirming identical initial atom parameters and RNG streams across methods verified that MFM-SVI's improvement ($\mathbb{E}[K_+] = 8.10$, $60\%$ exact recovery, $\mathrm{ARI} = 0.650$, $\mathrm{PLL} = -863.47$) arises from optimization basin preservation: even from identical initializations where DP-SVI and SFM-SVI merged clusters to $K_+ \le 7$, MFM-SVI's coupled multi-$K$ optimization and atom sorting preserved subtle T-cell sub-clusters and attained higher held-out density than DP-SVI, SFM-SVI, and exhaustive FM-ELBO ($-866.09$).
 
 \paragraph{Variational vs.\ MCMC posterior uncertainty on $K$ and $K_+$.}
-In Figure~\ref{fig:postK_CAVI}, MFM-CAVI and TS agree on the posterior mode of both $K$ and $K_+$ across \textsc{Hetero8}, \textsc{Thyroid}, and \textsc{Fear}, and their posterior pmfs are virtually indistinguishable on the well-specified $N = 500$ \textsc{Hetero8} benchmark ($q(K = 8) = 0.9991$ vs.\ $p_{\mathrm{TS}}(K = 8) = 0.9998$; both give $1.000$ at $K_+ = 8$). On the smaller empirical datasets ($N = 215$ on \textsc{Thyroid}, $N = 93$ on \textsc{Fear}), TS exhibits broader right-skewed tails ($p_{\mathrm{TS}}(K = 3) = 0.775, p_{\mathrm{TS}}(K = 4) = 0.128$ on \textsc{Thyroid}; $p_{\mathrm{TS}}(K_+ = 2) = 0.400, p_{\mathrm{TS}}(K_+ = 3) = 0.263$ on \textsc{Fear}), whereas MFM-CAVI concentrates over $99\%$ of its mass at the mode ($q(K = 3) = 0.9928$ on \textsc{Thyroid}; $q(K = 2) = 0.9983$ on \textsc{Fear}). On \textsc{Zoo} ($N = 101$), MFM-CAVI cleanly concentrates at $q(K = 7) = 0.970$ and $q(K_+ = 7) = 1.000$, whereas the R telescoping sampler places $76.5\%$ posterior mass at $K_+ = 4$ (and $66.1\%$ at $K = 4$), collapsing the smallest taxonomic classes. Overall, reverse-KL mean-field VI trades minor tail spread for $5\times$--$100\times$ faster runtimes while preserving exact mode recovery. Finally, our paired ablation confirms the practical role of the shared-Dirichlet approximation (Section~\ref{sec:tied_sorting}): separate-Dirichlet CAVI suffices at moderate $T \le 20$ on small datasets (\textsc{Thyroid}, \textsc{Fear}, \textsc{Zoo}), while shared-Dirichlet MFM removes the $\mathcal{O}(T^2)$ bottleneck cleanly on larger CAVI datasets (\textsc{Hetero8}, \textsc{Soil}) and in mini-batch SVI (\textsc{CIFAR-10}, \textsc{Pendigits}, \textsc{DBPedia-14}, \textsc{20 Newsgroups}).
-
-\paragraph{Misspecification on overdispersed counts and non-Gaussian tabular data.}
-To probe component-family boundaries, we also tested an exploratory Dirichlet--Multinomial SVI benchmark ($T = 30, B = 1{,}024, I_{\max} = 300, a_{\mathrm{dir},0} = 1.0$) on raw single-cell RNA-seq UMI counts from the \textsc{PBMC FACS} (`6\_memT`) dataset ($51{,}739$ cells across $200$ highly variable genes, $K_{\mathrm{true}} = 6$ FACS-sorted immune populations; Zheng et al., 2017). Because single-cell UMI counts exhibit strong library-size variation and transcriptional overdispersion relative to plain Multinomial draws, every method over-split cell populations ($\mathbb{E}[K_+] = 20.60 \pm 4.36$, $\mathrm{ARI} = 0.584$, $\mathrm{AMI} = 0.689$ in $18.9\ist\text{s}$ for MFM-SVI; $20.71$ for DP-SVI; $25.80$--$26.24$ for SFM-SVI; and $27.02$ in $269.7\ist\text{s}$ for FM-ELBO). Likewise, candidate Gaussian tabular benchmarks with heavy non-Gaussian skew or discrete structure---UCI Mice Protein ($p \in \{8, 10\}$ PCA, $K = 8$, oracle GMM $\mathrm{ARI} = 0.201$--$0.219$) and UCI Letter Recognition ($p = 16$, $K = 26$, oracle GMM test $\mathrm{ARI} = 0.171$)---failed our Gaussian model-family gate. Having validated directional von Mises--Fisher atoms on full-dimensional neural embeddings in Appendix~\ref{app:vmf_exp}, extending the exponential-family suite with learned component-specific concentrations $\kappa_k$ and Gamma--Poisson / negative binomial count laws remains an active direction for future work.
-
-
+In Figure~\ref{fig:postK_CAVI}, MFM-CAVI and TS agree on the posterior mode of both $K$ and $K_+$ across all MCMC-benchmarked datasets. On the $N = 500$ \textsc{Hetero8} benchmark, separate-Dirichlet MFM-CAVI places posterior mass $q(K = 8) = 0.500$ and $q(K = 9) = 0.491$ (yielding $q(K_+ = 8) = 0.900$ and $90\%$ exact mode recovery) compared with $p_{\mathrm{TS}}(K = 8) = 0.9998$ and $p_{\mathrm{TS}}(K_+ = 8) = 1.000$. On the smaller empirical datasets ($N = 215$ on \textsc{Thyroid}, $N = 93$ on \textsc{Fear}), TS exhibits broader right-skewed tails ($p_{\mathrm{TS}}(K = 3) = 0.775, p_{\mathrm{TS}}(K = 4) = 0.128$ on \textsc{Thyroid}; $p_{\mathrm{TS}}(K_+ = 2) = 0.400, p_{\mathrm{TS}}(K_+ = 3) = 0.263$ on \textsc{Fear}), whereas MFM-CAVI concentrates over $99\%$ of its mass at the mode ($q(K = 3) = 0.9928$ on \textsc{Thyroid}; $q(K = 2) = 0.9983$ on \textsc{Fear}). Similarly, on large-$N$ SVI benchmarks, within-seed $q(K)$ concentrates sharply on a single mode, so Figure~\ref{fig:postK_SVI} primarily reflects across-seed mode variability. This reflects the classic mode-seeking behavior of reverse-KL mean-field VI, trading posterior tail spread for $5\times$--$57\times$ speedups over MCMC and up to $40\times$ speedups over exhaustive FM-ELBO while preserving accurate mode recovery and clustering quality.
 
 \end{document}

@@ -84,6 +84,7 @@ def run_cavi_once(
     seed: int = 42,
     init: str = "kmeans_mixgen_example",
     mfm_variant: str = "untied",
+    qk_warmup: Optional[int] = None,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
     common_kw = dict(
@@ -107,7 +108,12 @@ def run_cavi_once(
         model = CAVI_TiedMFM_Gaussian(Y, **common_kw)
     else:
         raise ValueError(f"Unknown mfm_variant: {mfm_variant!r}")
-    model.fit(max_iter=max_iter, tol=tol, tol_mode="abs", n_restarts=n_restarts, verbose=False)
+    fit_kw: Dict[str, Any] = dict(
+        max_iter=max_iter, tol=tol, tol_mode="abs", n_restarts=n_restarts, verbose=False
+    )
+    if qk_warmup is not None:
+        fit_kw["qk_warmup"] = int(qk_warmup)
+    model.fit(**fit_kw)
     elapsed = time.perf_counter() - t0
     ps = model.posterior_summaries(n_samples=n_mc_samples, seed=seed)
     n_iters = max(1, len(model.elbo_history) - 1) if model.elbo_history else 1
@@ -151,6 +157,7 @@ def run_mfm_cavi_once(
     init: str = "kmeans_mixgen_example",
     indep_n_inner: int = 1,
     mfm_variant: str = "untied",
+    qk_warmup: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Fit MFM-CAVI with either NIW ('niw') or Independent Normal-Wishart ('indep'/'indep_fixed') atoms."""
     if atom_class == "niw":
@@ -165,6 +172,7 @@ def run_mfm_cavi_once(
             seed=seed,
             init=init,
             mfm_variant=mfm_variant,
+            qk_warmup=qk_warmup,
         )
     if atom_class not in ("indep", "indep_fixed"):
         raise ValueError(f"Unknown atom_class: {atom_class!r}")
@@ -189,7 +197,12 @@ def run_mfm_cavi_once(
         model = CAVI_TiedMFM_GaussianIndep(Y, **common_kw)
     else:
         raise ValueError(f"Unknown mfm_variant: {mfm_variant!r}")
-    model.fit(max_iter=max_iter, tol=tol, tol_mode="abs", n_restarts=n_restarts, verbose=False)
+    fit_kw: Dict[str, Any] = dict(
+        max_iter=max_iter, tol=tol, tol_mode="abs", n_restarts=n_restarts, verbose=False
+    )
+    if qk_warmup is not None:
+        fit_kw["qk_warmup"] = int(qk_warmup)
+    model.fit(**fit_kw)
     elapsed = time.perf_counter() - t0
     ps = model.posterior_summaries(n_samples=n_mc_samples, seed=seed)
     n_iters = max(1, len(model.elbo_history) - 1) if model.elbo_history else 1
@@ -235,6 +248,7 @@ def run_gaussian_cavi_methods(
     nu0_override: Optional[float] = None,
     mfm_variants: Optional[List[str]] = None,
     sF: Optional[float] = None,
+    qk_warmup: Optional[int] = None,
 ) -> Dict[str, Dict[str, Any]]:
     atoms = list(atom_classes) if atom_classes else ["niw"]
     algos = list(cavi_algos) if cavi_algos else list(CAVI_ALGO_CHOICES)
@@ -268,6 +282,7 @@ def run_gaussian_cavi_methods(
                             seed=seed,
                             init=cavi_init,
                             mfm_variant=mfm_variant,
+                            qk_warmup=qk_warmup,
                         )
                         r["K_quantiles"] = pmf_quantiles(r["p_K"])
                         r["K_plus_quantiles"] = pmf_quantiles(r["p_Kplus"])
@@ -303,13 +318,16 @@ def run_gaussian_cavi_methods(
                             model = CAVI_TiedMFM_GaussianIndep(Y, **common_kw)
                         else:
                             raise ValueError(f"Unknown mfm_variant: {mfm_variant!r}")
-                        model.fit(
+                        fit_kw: Dict[str, Any] = dict(
                             max_iter=max_iter,
                             tol=tol,
                             tol_mode="abs",
                             n_restarts=n_restarts,
                             verbose=False,
                         )
+                        if qk_warmup is not None:
+                            fit_kw["qk_warmup"] = int(qk_warmup)
+                        model.fit(**fit_kw)
                         elapsed = time.perf_counter() - t0
                         ps = model.posterior_summaries(n_samples=n_mc_samples, seed=seed)
                         p_K = np.asarray(ps["q_K"], dtype=float)
@@ -418,6 +436,7 @@ def run_categorical_cavi_methods(
     cavi_algos: Optional[List[str]] = None,
     cavi_init: str = "kmeans",
     mfm_variants: Optional[List[str]] = None,
+    qk_warmup: Optional[int] = None,
 ) -> Dict[str, Dict[str, Any]]:
     algos = list(cavi_algos) if cavi_algos else list(CAVI_ALGO_CHOICES)
     variants = list(mfm_variants) if mfm_variants else ["untied"]
@@ -455,7 +474,12 @@ def run_categorical_cavi_methods(
                     model = CAVI_TiedMFM_Categorical(Y_oh, **common_kw)
                 else:
                     raise ValueError(f"Unknown mfm_variant: {mfm_variant!r}")
-                model.fit(max_iter=max_iter, tol=tol, tol_mode="abs", n_restarts=n_restarts, verbose=False)
+                fit_kw: Dict[str, Any] = dict(
+                    max_iter=max_iter, tol=tol, tol_mode="abs", n_restarts=n_restarts, verbose=False
+                )
+                if qk_warmup is not None:
+                    fit_kw["qk_warmup"] = int(qk_warmup)
+                model.fit(**fit_kw)
                 elapsed = time.perf_counter() - t0
                 ps = model.posterior_summaries(n_samples=n_mc_samples, seed=seed)
                 p_K = np.asarray(ps["q_K"], dtype=float)

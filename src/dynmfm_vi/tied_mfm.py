@@ -776,7 +776,7 @@ class _CAVITiedMFMCore(_TiedMFMCore):
         qk_warmup_mode="uniform",
         sort_every=1,
         sort_after=None,
-        sort_until=None,
+        sort_until=25,
         shared_elbo_idx=True,
         use_k_schedule=False,
         verbose=False,

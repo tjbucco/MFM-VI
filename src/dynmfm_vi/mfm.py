@@ -551,7 +551,7 @@ class _MFMCore:
             prune_after=None, prune_every=0, prune_margin=5,
             prune_pi_after=None, prune_pi_every=0, prune_pi_tol=1e-3,
             qk_warmup=3, qk_warmup_mode="uniform",
-            sort_every=1, sort_after=None, sort_until=25,
+            sort_every=1, sort_after=None, sort_until=5,
             shared_elbo_idx=True, use_k_schedule=False,
             verbose=False, callback=None, callback_every=0, batch_order=None):
         """Pruning schedule is in iterations; express it in epochs from the
@@ -850,7 +850,7 @@ class _CAVIMFMCore(_MFMCore):
         prune_pi_every=0,
         prune_pi_tol=1e-3,
         min_iter=1,
-        qk_warmup=0,
+        qk_warmup=3,
         qk_warmup_mode="uniform",
         sort_every=1,
         sort_after=None,

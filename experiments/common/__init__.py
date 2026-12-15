@@ -30,13 +30,17 @@ from .datasets import (
     load_thyroid_data,
     sample_mfm_prior_weights,
 )
+from .elbo_latex import write_elbo_groupplot_tex, write_elbo_trace_tex
 from .metrics import (
+    ELBO_TRACE_EXCLUDED_METHODS,
+    aggregate_elbo_traces,
     align_labels,
     assign_observations,
     extract_active_categorical_profiles,
     extract_baseline_cavi_params,
     extract_cavi_baseline_dict,
     extract_cavi_params,
+    extract_elbo_history,
     kplus,
     match_and_score_params,
     match_profiles_to_stern,
@@ -51,6 +55,7 @@ __all__ = [
     "CAVI_ALGO_CHOICES",
     "CAVI_INIT_CHOICES",
     "DATA_DIR",
+    "ELBO_TRACE_EXCLUDED_METHODS",
     "FEAR_CAT_LABELS",
     "FEAR_CAT_SIZES",
     "FEAR_COL_NAMES",
@@ -58,6 +63,7 @@ __all__ = [
     "OUTPUTS_DIR",
     "PI_STERN",
     "REPO_ROOT",
+    "aggregate_elbo_traces",
     "align_labels",
     "assign_observations",
     "build_experiment_config",
@@ -69,6 +75,7 @@ __all__ = [
     "extract_baseline_cavi_params",
     "extract_cavi_baseline_dict",
     "extract_cavi_params",
+    "extract_elbo_history",
     "format_categorical_method_name",
     "format_gaussian_method_name",
     "generate_hetero8",
@@ -91,4 +98,6 @@ __all__ = [
     "stratified_indices",
     "total_variation",
     "write_dat_and_csv",
+    "write_elbo_groupplot_tex",
+    "write_elbo_trace_tex",
 ]

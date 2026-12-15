@@ -6,9 +6,68 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from experiments.common.metrics import pad_pmf as _pad_pmf, write_dat_and_csv as _write_dat_and_csv
+from experiments.common.elbo_latex import write_elbo_groupplot_tex, write_elbo_trace_tex
+from experiments.common.metrics import (
+    aggregate_elbo_traces as _aggregate_elbo_traces,
+    pad_pmf as _pad_pmf,
+    write_dat_and_csv as _write_dat_and_csv,
+)
 
 METHODS = ("MFM", "DP", "SFM01", "SFM1", "FMELBO")
+ALL_METHODS = ("MFM", "MFM_tied", "MFM_untied", "DP", "SFM01", "SFM1", "FMELBO")
+METHOD_SPECS = {
+    "MFM": dict(
+        legend=r"\textcolor{red}{\textbf{MFM-SVI (proposed)}}",
+        summary_legend=r"\textcolor{red}{\textbf{MFM-SVI (proposed)}}",
+        post_legend=r"MFM-SVI",
+        line_style="solid, mark=*, mark size=1.6pt, red, line width=1.1pt, mark options={solid}",
+        trace_style="solid, mark=none, red, line width=1.1pt",
+        bar_style="draw=red, fill=red!65, line width=0.8pt",
+    ),
+    "MFM_tied": dict(
+        legend=r"\textcolor{red}{\textbf{MFM-SVI (tied)}}",
+        summary_legend=r"\textcolor{red}{\textbf{MFM-SVI (tied)}}",
+        post_legend=r"MFM-SVI (tied)",
+        line_style="solid, mark=*, mark size=1.6pt, red, line width=1.1pt, mark options={solid}",
+        trace_style="solid, mark=none, red, line width=1.1pt",
+        bar_style="draw=red, fill=red!65, line width=0.8pt",
+    ),
+    "MFM_untied": dict(
+        legend=r"\textcolor{teal!85!black}{\textbf{MFM-SVI (untied)}}",
+        summary_legend=r"\textcolor{teal!85!black}{\textbf{MFM-SVI (untied)}}",
+        post_legend=r"MFM-SVI (untied)",
+        line_style="dashed, mark=pentagon*, mark size=1.6pt, teal!85!black, line width=1.0pt, mark options={solid}",
+        trace_style="dashed, mark=none, teal!85!black, line width=1.0pt",
+        bar_style="draw=teal!85!black, fill=teal!45, line width=0.8pt",
+    ),
+    "DP": dict(
+        legend=r"DP-SVI",
+        summary_legend=r"DP-SVI",
+        line_style="solid, mark=o, mark size=1.5pt, blue, line width=0.7pt, mark options={solid}",
+        trace_style="solid, mark=none, blue, line width=0.8pt",
+        bar_style="draw=blue, fill=blue!45",
+    ),
+    "SFM01": dict(
+        legend=r"SFM-SVI ($e_0=0.01$)",
+        summary_legend=r"SFM-SVI",
+        line_style="solid, mark=square, mark size=1.5pt, olive, line width=0.7pt, mark options={solid}",
+        trace_style="solid, mark=none, olive, line width=0.8pt",
+        bar_style="draw=olive, fill=olive!45",
+    ),
+    "SFM1": dict(
+        legend=r"SFM-SVI ($e_0=1.0$)",
+        summary_legend=r"SFM-SVI ($e_0=1.0$)",
+        line_style="densely dashed, mark=triangle, mark size=1.6pt, black!65, line width=0.7pt, mark options={solid}",
+        trace_style="densely dashed, mark=none, black!65, line width=0.8pt",
+        bar_style="draw=black!70, fill=black!25",
+    ),
+    "FMELBO": dict(
+        legend=r"FM-ELBO",
+        summary_legend=r"FM-ELBO",
+        line_style="solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={solid}",
+        bar_style="draw=violet!85!black, fill=violet!40",
+    ),
+}
 ALL_BENCHMARKS = (
     "cifar10",
     "pendigits",
@@ -72,25 +131,29 @@ def _export_bench_seed_figs(out_dir: Path, data_dir: Path, stem: str, title_pref
     _write_dat_and_csv(df, data_dir, f"{stem}_seeds")
     n_s = len(df)
     xticks = ", ".join(str(i) for i in range(1, n_s + 1))
-    has_fm = "FMELBO_Kplus" in df.columns and bool(df["FMELBO_Kplus"].notna().any())
+    active = [m for m in ALL_METHODS if f"{m}_Kplus" in df.columns and bool(df[f"{m}_Kplus"].notna().any())]
 
-    kp_cols = [f"{m}_Kplus" for m in METHODS if f"{m}_Kplus" in df.columns]
+    kp_cols = [f"{m}_Kplus" for m in active if f"{m}_Kplus" in df.columns]
     if kp_cols:
         kp_vals = df[kp_cols].to_numpy(float)
         if np.isfinite(kp_vals).any():
             kp_ymax = max(kp_ymax, int(np.ceil(np.nanmax(kp_vals))) + 2)
-    ari_cols = [f"{m}_ARI" for m in METHODS if f"{m}_ARI" in df.columns]
+    ari_cols = [f"{m}_ARI" for m in active if f"{m}_ARI" in df.columns]
     if ari_cols:
         ari_vals = df[ari_cols].to_numpy(float)
         if np.isfinite(ari_vals).any():
             ari_ymax = min(1.0, max(ari_ymax, round(float(np.nanmax(ari_vals)) + 0.05, 2)))
             ari_ymin = max(0.0, min(ari_ymin, round(float(np.nanmin(ari_vals)) - 0.05, 2)))
 
-    fm_kplus_plot = (
-        f"\n\t\t\\addplot [solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={{solid}}] table [x=trial, y expr=\\thisrow{{FMELBO_Kplus}}] {{Data/{stem}_seeds.dat}};"
-        if has_fm else ""
+    kp_plots = "\n".join(
+        f"\t\t\\addplot [{METHOD_SPECS[m]['line_style']}] table [x=trial, y expr=\\thisrow{{{m}_Kplus}}] {{Data/{stem}_seeds.dat}};"
+        for m in active
     )
-    fm_legend = "\n\t\t\t\\footnotesize FM-ELBO," if has_fm else ""
+    ari_plots = "\n".join(
+        f"\t\t\\addplot [{METHOD_SPECS[m]['line_style']}] table [x=trial, y expr=\\thisrow{{{m}_ARI}}] {{Data/{stem}_seeds.dat}};"
+        for m in active
+    )
+    leg_lines = "\n".join(f"\t\t\t\\footnotesize {METHOD_SPECS[m]['legend']}," for m in active)
 
     _write_tex(out_dir / f"fig_{stem}_kplus.tex", rf"""\scalebox{{1}}{{
 \begin{{tikzpicture}}
@@ -108,26 +171,16 @@ def _export_bench_seed_figs(out_dir: Path, data_dir: Path, stem: str, title_pref
 		ylabel={{\normalsize Held-out $\mathbb{{E}}[K_+]$}},
 		legend style={{at={{(1.52,0.72)}}, legend columns=1, anchor=east, align=left}},
 		]
-		\addplot [solid, mark=*, mark size=1.6pt, red, line width=1.1pt, mark options={{solid}}] table [x=trial, y expr=\thisrow{{MFM_Kplus}}] {{Data/{stem}_seeds.dat}};
-		\addplot [solid, mark=o, mark size=1.5pt, blue, line width=0.7pt, mark options={{solid}}] table [x=trial, y expr=\thisrow{{DP_Kplus}}] {{Data/{stem}_seeds.dat}};
-		\addplot [solid, mark=square, mark size=1.5pt, olive, line width=0.7pt, mark options={{solid}}] table [x=trial, y expr=\thisrow{{SFM01_Kplus}}] {{Data/{stem}_seeds.dat}};
-		\addplot [densely dashed, mark=triangle, mark size=1.6pt, black!65, line width=0.7pt, mark options={{solid}}] table [x=trial, y expr=\thisrow{{SFM1_Kplus}}] {{Data/{stem}_seeds.dat}};{fm_kplus_plot}
+{kp_plots}
 		\addplot [dotted, black, line width=0.8pt] table [x=trial, y expr=\thisrow{{K_true}}] {{Data/{stem}_seeds.dat}};
 		\legend{{
-			\footnotesize \textcolor{{red}}{{\textbf{{MFM-SVI (proposed)}}}},
-			\footnotesize DP-SVI,
-			\footnotesize SFM-SVI ($e_0=0.01$),
-			\footnotesize SFM-SVI ($e_0=1.0$),{fm_legend}
+{leg_lines}
 			\footnotesize True $K={K_true}$,
 		}};
 	\end{{axis}}
 \end{{tikzpicture}}
 }}""")
 
-    fm_ari_plot = (
-        f"\n\t\t\\addplot [solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={{solid}}] table [x=trial, y expr=\\thisrow{{FMELBO_ARI}}] {{Data/{stem}_seeds.dat}};"
-        if has_fm else ""
-    )
     _write_tex(out_dir / f"fig_{stem}_ari.tex", rf"""\scalebox{{1}}{{
 \begin{{tikzpicture}}
 	\begin{{axis}}[
@@ -144,24 +197,19 @@ def _export_bench_seed_figs(out_dir: Path, data_dir: Path, stem: str, title_pref
 		ylabel={{\normalsize Held-out ARI ({title_prefix})}},
 		legend style={{at={{(1.52,0.72)}}, legend columns=1, anchor=east, align=left}},
 		]
-		\addplot [solid, mark=*, mark size=1.6pt, red, line width=1.1pt, mark options={{solid}}] table [x=trial, y expr=\thisrow{{MFM_ARI}}] {{Data/{stem}_seeds.dat}};
-		\addplot [solid, mark=o, mark size=1.5pt, blue, line width=0.7pt, mark options={{solid}}] table [x=trial, y expr=\thisrow{{DP_ARI}}] {{Data/{stem}_seeds.dat}};
-		\addplot [solid, mark=square, mark size=1.5pt, olive, line width=0.7pt, mark options={{solid}}] table [x=trial, y expr=\thisrow{{SFM01_ARI}}] {{Data/{stem}_seeds.dat}};
-		\addplot [densely dashed, mark=triangle, mark size=1.6pt, black!65, line width=0.7pt, mark options={{solid}}] table [x=trial, y expr=\thisrow{{SFM1_ARI}}] {{Data/{stem}_seeds.dat}};{fm_ari_plot}
+{ari_plots}
 		\legend{{
-			\footnotesize \textcolor{{red}}{{\textbf{{MFM-SVI (proposed)}}}},
-			\footnotesize DP-SVI,
-			\footnotesize SFM-SVI ($e_0=0.01$),
-			\footnotesize SFM-SVI ($e_0=1.0$),{fm_legend}
+{leg_lines}
 		}};
 	\end{{axis}}
 \end{{tikzpicture}}
 }}""")
 
 
-def _summarize_bench(idx: int, name: str, K_true: int, df: pd.DataFrame):
+def _summarize_bench(idx: int, name: str, K_true: int, df: pd.DataFrame, active_methods=None):
+    methods = list(METHODS) if active_methods is None else list(active_methods)
     row = dict(idx=idx, benchmark=name, K_true=K_true)
-    for m in METHODS:
+    for m in methods:
         col_kp = f"{m}_Kplus"
         if col_kp not in df.columns or not df[col_kp].notna().any():
             for suf in ("Kplus", "Kplus_sd", "MAE", "ratio", "ratio_sd",
@@ -192,7 +240,8 @@ def _summarize_bench(idx: int, name: str, K_true: int, df: pd.DataFrame):
     return row
 
 
-def _write_summary_table(path: Path, df_sum: pd.DataFrame):
+def _write_summary_table(path: Path, df_sum: pd.DataFrame, active_methods=None):
+    methods = list(ALL_METHODS) if active_methods is None else list(active_methods)
     lines = [
         "% Auto-generated by run_all_svi_benchmarks.py",
         r"\begin{tabular}{llcccccc}",
@@ -200,16 +249,12 @@ def _write_summary_table(path: Path, df_sum: pd.DataFrame):
         r"Benchmark ($K_{\mathrm{true}}$) & Method & $\mathbb{E}[K_+]$ & $\mathrm{MAE}(K_+)$ & Exact (\%) & ARI & AMI & Time (s) \\",
         r"\midrule",
     ]
-    labels = [
-        ("MFM", r"\textcolor{red}{\textbf{MFM-SVI (proposed)}}"),
-        ("DP", r"DP-SVI"),
-        ("SFM01", r"SFM-SVI ($e_0=0.01$)"),
-        ("SFM1", r"SFM-SVI ($e_0=1.0$)"),
-        ("FMELBO", r"FM-ELBO"),
-    ]
+    labels = [(m, METHOD_SPECS[m]["legend"]) for m in methods if m in METHOD_SPECS]
     for r_idx, r in df_sum.iterrows():
         bname = f"{r['benchmark']} ($K={int(r['K_true'])}$)"
-        avail = [(m, lab) for m, lab in labels if not pd.isna(r[f"{m}_Kplus"])]
+        avail = [(m, lab) for m, lab in labels if f"{m}_Kplus" in r and not pd.isna(r[f"{m}_Kplus"])]
+        if not avail:
+            continue
         best_mae = min(r[f"{m}_MAE"] for m, _ in avail)
         best_ari = max(r[f"{m}_ARI"] for m, _ in avail)
         best_ami = max(r[f"{m}_AMI"] for m, _ in avail)
@@ -259,7 +304,17 @@ def export_all_artifacts(archive: dict, out_dir: Path, selected_benchmarks=None)
         "zhengmix8eq": ("Zhengmix8eq", "zhengmix8eq", 8, 26, 0.20, 0.85),
     }
 
+    all_cols = set()
+    for bkey in sel:
+        if bkey in archive and archive[bkey].get("rows"):
+            all_cols.update(archive[bkey]["rows"][0].keys())
+    if "MFM_tied_Kplus" in all_cols or "MFM_untied_Kplus" in all_cols:
+        active_methods = [m for m in ALL_METHODS if f"{m}_Kplus" in all_cols]
+    else:
+        active_methods = list(METHODS)
+
     exported_keys = []
+    elbo_panels = []
     for bkey in sel:
         if bkey not in archive or bkey not in bench_specs:
             continue
@@ -268,29 +323,62 @@ def export_all_artifacts(archive: dict, out_dir: Path, selected_benchmarks=None)
         idx += 1
         df = pd.DataFrame(archive[bkey]["rows"]).rename(columns={"seed_idx": "trial"})
         _export_bench_seed_figs(out_dir, data_dir, stem, label, df, k_true, kp_ymax, ari_ymin, ari_ymax)
-        if "mean_qK" in archive[bkey] and "MFM" in archive[bkey]["mean_qK"]:
-            mq = archive[bkey]["mean_qK"]
-            mqp = archive[bkey].get("mean_qKp", {})
-            T_b = len(mq["MFM"])
-            df_qk = pd.DataFrame({
-                "k": np.arange(1, T_b + 1),
-                "qK_mean": mq["MFM"],
-                "FMELBO_qK": mq.get("FMELBO", [0.0] * T_b),
-            })
-            _write_dat_and_csv(df_qk, data_dir, f"{stem}_qK")
-            df_mfm_qk = pd.DataFrame({"k": np.arange(1, T_b + 1), "qK_mean": mq["MFM"]})
-            _write_dat_and_csv(df_mfm_qk, data_dir, f"mfm_qK_{stem}")
-            if "MFM" in mqp and mqp["MFM"] is not None:
-                df_mfm_qkp = pd.DataFrame({"k": np.arange(1, T_b + 1), "qKp_mean": _pad_pmf(mqp["MFM"], T_b)})
-                _write_dat_and_csv(df_mfm_qkp, data_dir, f"mfm_qKp_{stem}")
-        summary_rows.append(_summarize_bench(idx, label, k_true, df))
+        ehs = archive[bkey].get("elbo_histories")
+        if ehs:
+            df_elbo = _aggregate_elbo_traces(ehs, active_methods)
+            if not df_elbo.empty:
+                elbo_stem = f"{stem}_elbo"
+                _write_dat_and_csv(df_elbo, data_dir, elbo_stem)
+                dat_rel = f"Data/{elbo_stem}.dat"
+                if write_elbo_trace_tex(
+                    out_dir / f"fig_{elbo_stem}.tex",
+                    dat_rel,
+                    df_elbo,
+                    active_methods,
+                    METHOD_SPECS,
+                    LATEX_PREAMBLE,
+                ):
+                    elbo_panels.append(
+                        dict(
+                            stem=elbo_stem,
+                            title=f"{label} ($K_{{\\mathrm{{true}}}}={k_true}$)",
+                            dat_rel=dat_rel,
+                            df_elbo=df_elbo,
+                            method_keys=active_methods,
+                        )
+                    )
+        mq = archive[bkey].get("mean_qK", {})
+        mqp = archive[bkey].get("mean_qKp", {})
+        mfm_q_keys = [mk for mk in ("MFM", "MFM_tied", "MFM_untied") if mk in mq and mq[mk] is not None]
+        if mfm_q_keys:
+            T_b = len(mq[mfm_q_keys[0]])
+            qk_cols = {"k": np.arange(1, T_b + 1)}
+            for mk in mfm_q_keys:
+                col_name = "qK_mean" if mk == "MFM" else f"{mk}_qK"
+                qk_cols[col_name] = mq[mk]
+                stem_pre = "mfm" if mk == "MFM" else mk.lower()
+                _write_dat_and_csv(
+                    pd.DataFrame({"k": np.arange(1, T_b + 1), "qK_mean": mq[mk]}),
+                    data_dir,
+                    f"{stem_pre}_qK_{stem}",
+                )
+                if mk in mqp and mqp[mk] is not None:
+                    _write_dat_and_csv(
+                        pd.DataFrame({"k": np.arange(1, T_b + 1), "qKp_mean": _pad_pmf(mqp[mk], T_b)}),
+                        data_dir,
+                        f"{stem_pre}_qKp_{stem}",
+                    )
+            if "FMELBO" in mq or "MFM" in mfm_q_keys:
+                qk_cols["FMELBO_qK"] = mq.get("FMELBO", [0.0] * T_b)
+            _write_dat_and_csv(pd.DataFrame(qk_cols), data_dir, f"{stem}_qK")
+        summary_rows.append(_summarize_bench(idx, label, k_true, df, active_methods=active_methods))
 
     # --- Cross-Benchmark Summary .dat / .csv / Figures / LaTeX Table ---
     if summary_rows:
         df_sum = pd.DataFrame(summary_rows)
         _write_dat_and_csv(df_sum, data_dir, "svi_summary")
 
-        has_any_fm = bool(df_sum["FMELBO_Kplus"].notna().any())
+        has_any_fm = ("FMELBO_Kplus" in df_sum.columns) and bool(df_sum["FMELBO_Kplus"].notna().any())
         xt = ", ".join(str(int(v)) for v in df_sum["idx"])
         n_b = len(df_sum)
         if n_b >= 5:
@@ -326,31 +414,38 @@ def export_all_artifacts(archive: dict, out_dir: Path, selected_benchmarks=None)
             fig_h = 5.30
             bar_w = 5.8 if has_any_fm else 6.5
 
+        bar_methods = [
+            m for m in active_methods
+            if f"{m}_ratio" in df_sum.columns and bool(df_sum[f"{m}_ratio"].notna().any())
+        ]
+
         ratio_vals = []
-        for m in METHODS:
-            if df_sum[f"{m}_ratio"].notna().any():
-                ratio_vals.append(float(np.nanmax((df_sum[f"{m}_ratio"] + df_sum[f"{m}_ratio_sd"]).to_numpy(float))))
+        for m in bar_methods:
+            ratio_vals.append(float(np.nanmax((df_sum[f"{m}_ratio"] + df_sum[f"{m}_ratio_sd"]).to_numpy(float))))
         max_ratio = max(ratio_vals) if ratio_vals else 1.5
         ymax_ratio = max(3.60, round(max_ratio + 0.25, 2))
 
         ari_vals = []
-        for m in METHODS:
-            if df_sum[f"{m}_ARI"].notna().any():
+        for m in bar_methods:
+            if f"{m}_ARI" in df_sum.columns and df_sum[f"{m}_ARI"].notna().any():
                 ari_vals.append(float(np.nanmin((df_sum[f"{m}_ARI"] - df_sum[f"{m}_ARI_sd"]).to_numpy(float))))
         min_ari = min(ari_vals) if ari_vals else 0.0
         ari_ymin = 0.00 if min_ari < 0.25 else 0.25
 
-        fm_ratio_bar = (
-            "\n\t\t\\addplot [draw=violet!85!black, fill=violet!40, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\\thisrow{FMELBO_ratio}, y error=FMELBO_ratio_sd] {Data/svi_summary.dat};"
-            if has_any_fm else ""
+        ratio_plots = "\n".join(
+            f"\t\t{'%' if m == 'SFM1' else ''}\\addplot [{METHOD_SPECS[m]['bar_style']}, error bars/.cd, y dir=both, y explicit] "
+            f"table [x=idx, y expr=\\thisrow{{{m}_ratio}}, y error={m}_ratio_sd] {{Data/svi_summary.dat}};"
+            for m in bar_methods
         )
-        fm_ari_bar = (
-            "\n\t\t\\addplot [draw=violet!85!black, fill=violet!40, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\\thisrow{FMELBO_ARI}, y error=FMELBO_ARI_sd] {Data/svi_summary.dat};"
-            if has_any_fm else ""
+        ari_plots = "\n".join(
+            f"\t\t{'%' if m == 'SFM1' else ''}\\addplot [{METHOD_SPECS[m]['bar_style']}, error bars/.cd, y dir=both, y explicit] "
+            f"table [x=idx, y expr=\\thisrow{{{m}_ARI}}, y error={m}_ARI_sd] {{Data/svi_summary.dat}};"
+            for m in bar_methods
         )
-        fm_leg = (
-            "\n\t\t\\addlegendimage{ybar, draw=violet!85!black, fill=violet!40}\n\t\t\\addlegendentry{\\footnotesize FM-ELBO}"
-            if has_any_fm else ""
+        leg_entries = "\n".join(
+            f"\t\t{'%' if m == 'SFM1' else ''}\\addlegendimage{{ybar, {METHOD_SPECS[m]['bar_style']}}}\n"
+            f"\t\t{'%' if m == 'SFM1' else ''}\\addlegendentry{{\\footnotesize {METHOD_SPECS[m]['summary_legend']}}}"
+            for m in bar_methods
         )
 
         # Summary Figure A: Normalized E[K+] / K_true grouped bars
@@ -370,10 +465,7 @@ def export_all_artifacts(archive: dict, out_dir: Path, selected_benchmarks=None)
 		ylabel style={{yshift=-0.10cm}},
 		ylabel={{\normalsize $\mathbb{{E}}[K_+] / K_{{\mathrm{{true}}}}$}},
 		]
-		\addplot [draw=red, fill=red!65, line width=0.8pt, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{{MFM_ratio}}, y error=MFM_ratio_sd] {{Data/svi_summary.dat}};
-		\addplot [draw=blue, fill=blue!45, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{{DP_ratio}}, y error=DP_ratio_sd] {{Data/svi_summary.dat}};
-		\addplot [draw=olive, fill=olive!45, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{{SFM01_ratio}}, y error=SFM01_ratio_sd] {{Data/svi_summary.dat}};
-		%\addplot [draw=black!70, fill=black!25, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{{SFM1_ratio}}, y error=SFM1_ratio_sd] {{Data/svi_summary.dat}};{fm_ratio_bar}
+{ratio_plots}
 		\draw [dotted, black, line width=0.9pt] (axis cs:0.4,1) -- (axis cs:{len(df_sum) + 0.6},1);
 	\end{{axis}}
 \end{{tikzpicture}}
@@ -396,10 +488,7 @@ def export_all_artifacts(archive: dict, out_dir: Path, selected_benchmarks=None)
 		ylabel style={{yshift=-0.11cm}},
 		ylabel={{\normalsize Mean ARI}},
 		]
-		\addplot [draw=red, fill=red!65, line width=0.8pt, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{{MFM_ARI}}, y error=MFM_ARI_sd] {{Data/svi_summary.dat}};
-		\addplot [draw=blue, fill=blue!45, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{{DP_ARI}}, y error=DP_ARI_sd] {{Data/svi_summary.dat}};
-		\addplot [draw=olive, fill=olive!45, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{{SFM01_ARI}}, y error=SFM01_ARI_sd] {{Data/svi_summary.dat}};
-		%\addplot [draw=black!70, fill=black!25, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{{SFM1_ARI}}, y error=SFM1_ARI_sd] {{Data/svi_summary.dat}};{fm_ari_bar}
+{ari_plots}
 	\end{{axis}}
 \end{{tikzpicture}}
 }}""")
@@ -421,19 +510,21 @@ def export_all_artifacts(archive: dict, out_dir: Path, selected_benchmarks=None)
 			/tikz/every even column/.append style={{column sep=6pt}},
 		}},
 		]
-		\addlegendimage{{ybar, draw=red, fill=red!65, line width=0.8pt}}
-		\addlegendentry{{\footnotesize \textcolor{{red}}{{\textbf{{MFM-SVI (proposed)}}}}}}
-		\addlegendimage{{ybar, draw=blue, fill=blue!45}}
-		\addlegendentry{{\footnotesize DP-SVI}}
-		\addlegendimage{{ybar, draw=olive, fill=olive!45}}
-		\addlegendentry{{\footnotesize SFM-SVI}}
-		%\addlegendimage{{ybar, draw=black!70, fill=black!25}}
-		%\addlegendentry{{\footnotesize SFM-SVI ($e_0=1.0$)}}{fm_leg}
+{leg_entries}
 	\end{{axis}}
 \end{{tikzpicture}}""")
 
         _write_post_K_Kplus_MFM_tex(archive, out_dir, data_dir, exported_keys, bench_specs)
-        _write_summary_table(out_dir / "table_svi_summary.tex", df_sum)
+        _write_summary_table(out_dir / "table_svi_summary.tex", df_sum, active_methods=active_methods)
+
+    if elbo_panels:
+        write_elbo_groupplot_tex(
+            out_dir / "fig_elbo_traces.tex",
+            elbo_panels,
+            METHOD_SPECS,
+            LATEX_PREAMBLE,
+            legend_name="elbo_svi_leg",
+        )
 
 
 def _svi_pmf_axis_params(qK: np.ndarray, qKp: np.ndarray | None, k_true: int, T_b: int):
@@ -470,32 +561,41 @@ def _write_post_K_Kplus_MFM_tex(archive: dict, out_dir: Path, data_dir: Path,
     for bkey in exported_keys:
         entry = archive.get(bkey, {})
         mq = entry.get("mean_qK", {})
-        if "MFM" not in mq or mq["MFM"] is None:
+        mfm_keys = [mk for mk in ("MFM", "MFM_tied", "MFM_untied") if mk in mq and mq[mk] is not None]
+        if not mfm_keys:
             continue
         label, stem, k_true, _, _, _ = bench_specs[bkey]
-        qK = np.asarray(mq["MFM"], dtype=float)
-        T_b = len(qK)
+        T_b = len(mq[mfm_keys[0]])
         mqp = entry.get("mean_qKp", {})
-        has_qkp = ("MFM" in mqp and mqp["MFM"] is not None)
-        qKp = _pad_pmf(mqp["MFM"], T_b) if has_qkp else None
 
-        df_p = pd.DataFrame({
-            "k": np.arange(1, T_b + 1),
-            "MFM_qK": qK,
-        })
-        if has_qkp:
-            df_p["MFM_qKp"] = qKp
+        df_cols = {"k": np.arange(1, T_b + 1)}
+        comb_qK = np.zeros(T_b, dtype=float)
+        comb_qKp = None
+        has_qkp = False
+        for mk in mfm_keys:
+            qK_arr = np.asarray(mq[mk], dtype=float)
+            df_cols[f"{mk}_qK"] = qK_arr
+            comb_qK = np.maximum(comb_qK, qK_arr)
+            if mk in mqp and mqp[mk] is not None:
+                has_qkp = True
+                qKp_arr = _pad_pmf(mqp[mk], T_b)
+                df_cols[f"{mk}_qKp"] = qKp_arr
+                comb_qKp = qKp_arr if comb_qKp is None else np.maximum(comb_qKp, qKp_arr)
         if "FMELBO" in mq and mq["FMELBO"] is not None:
-            df_p["FMELBO_qK"] = _pad_pmf(mq["FMELBO"], T_b)
+            df_cols["FMELBO_qK"] = _pad_pmf(mq["FMELBO"], T_b)
         if "FMELBO" in mqp and mqp["FMELBO"] is not None:
-            df_p["FMELBO_qKp"] = _pad_pmf(mqp["FMELBO"], T_b)
-        _write_dat_and_csv(df_p, data_dir, f"post_K_Kplus_{stem}")
+            df_cols["FMELBO_qKp"] = _pad_pmf(mqp["FMELBO"], T_b)
+        _write_dat_and_csv(pd.DataFrame(df_cols), data_dir, f"post_K_Kplus_{stem}")
 
-        xmin_v, xmax_v, ymax_v, xticks_s, bw_pt = _svi_pmf_axis_params(qK, qKp, k_true, T_b)
+        xmin_v, xmax_v, ymax_v, xticks_s, bw_pt = _svi_pmf_axis_params(comb_qK, comb_qKp, k_true, T_b)
+        if len(mfm_keys) > 1:
+            bw_pt = max(1.4, round(bw_pt * 0.72, 1))
         specs.append(dict(
             stem=stem,
             title=f"{label} ($K_{{\\mathrm{{true}}}}={k_true}$)",
             k_true=k_true,
+            mfm_keys=mfm_keys,
+            mqp=mqp,
             has_qkp=has_qkp,
             xmin=xmin_v,
             xmax=xmax_v,
@@ -525,6 +625,12 @@ def _write_post_K_Kplus_MFM_tex(archive: dict, out_dir: Path, data_dir: Path,
         r"\pgfplotsset{compat=1.18}" + "\n" + r"\usepgfplotslibrary{groupplots}",
     )
 
+    bar_styles = {
+        "MFM": "draw=red, fill=red!65, line width=0.65pt",
+        "MFM_tied": "draw=red, fill=red!65, line width=0.65pt",
+        "MFM_untied": "draw=teal!85!black, fill=teal!45, line width=0.65pt",
+    }
+
     all_blocks = []
     tag_idx = 0
     for c_idx, chunk in enumerate(chunks):
@@ -541,9 +647,18 @@ def _write_post_K_Kplus_MFM_tex(archive: dict, out_dir: Path, data_dir: Path,
             dat = f"Data/post_K_Kplus_{sp['stem']}.dat"
             t_top = f"({chr(ord('a') + tag_idx + j)})"
             yl_top = "\n\t\t\tylabel={Posterior pmf of $K$}," if j == 0 else ""
+            k_plots = "\n\t\t\t".join(
+                rf"\addplot [{bar_styles[mk]}] table [x=k, y expr=\thisrow{{{mk}_qK}}] {{{dat}}};"
+                for mk in sp["mfm_keys"]
+            )
             if c_idx == 0 and j == 0:
-                leg_opt = "\n\t\t\tlegend to name=postK_svi_leg,\n\t\t\tlegend style={legend columns=1, align=left, font=\\scriptsize},"
-                leg_cmd = "\n\t\t\t\\legend{\\footnotesize MFM-SVI};"
+                leg_items = ", ".join(rf"\footnotesize {METHOD_SPECS[mk]['post_legend']}" for mk in sp["mfm_keys"])
+                leg_cols = len(sp["mfm_keys"])
+                leg_opt = (
+                    "\n\t\t\tlegend to name=postK_svi_leg,"
+                    f"\n\t\t\tlegend style={{legend columns={leg_cols}, /tikz/every even column/.append style={{column sep=6pt}}, align=left, font=\\scriptsize}},"
+                )
+                leg_cmd = f"\n\t\t\t\\legend{{{leg_items}}};"
             else:
                 leg_opt = ""
                 leg_cmd = ""
@@ -555,13 +670,18 @@ def _write_post_K_Kplus_MFM_tex(archive: dict, out_dir: Path, data_dir: Path,
 			xtick={{{sp['xticks']}}},
 			xlabel={{$K$}},{yl_top}{leg_opt}
 			]
-			\addplot [draw=red, fill=red!65, line width=0.65pt] table [x=k, y expr=\thisrow{{MFM_qK}}] {{{dat}}};
+			{k_plots}
 			\draw [dotted, black, line width=0.85pt] (axis cs:{sp['k_true']}, 0) -- (axis cs:{sp['k_true']}, {sp['ymax']:.2f});{leg_cmd}""")
 
             if any_qkp:
                 if sp["has_qkp"]:
                     t_bot = f"({chr(ord('a') + tag_idx + m + j)})"
                     yl_bot = "\n\t\t\tylabel={Posterior pmf of $K_+$}," if j == 0 else ""
+                    kp_plots = "\n\t\t\t".join(
+                        rf"\addplot [{bar_styles[mk]}] table [x=k, y expr=\thisrow{{{mk}_qKp}}] {{{dat}}};"
+                        for mk in sp["mfm_keys"]
+                        if mk in sp["mqp"] and sp["mqp"][mk] is not None
+                    )
                     bot_panels.append(rf"""		\nextgroupplot[
 			title={{{t_bot} {sp['title']}}},
 			/pgf/bar width={sp['bw_pt']:.1f}pt,
@@ -570,7 +690,7 @@ def _write_post_K_Kplus_MFM_tex(archive: dict, out_dir: Path, data_dir: Path,
 			xtick={{{sp['xticks']}}},
 			xlabel={{$K_+$}},{yl_bot}
 			]
-			\addplot [draw=red, fill=red!65, line width=0.65pt] table [x=k, y expr=\thisrow{{MFM_qKp}}] {{{dat}}};
+			{kp_plots}
 			\draw [dotted, black, line width=0.85pt] (axis cs:{sp['k_true']}, 0) -- (axis cs:{sp['k_true']}, {sp['ymax']:.2f});""")
                 else:
                     bot_panels.append("\t\t\\nextgroupplot[group/empty plot]")

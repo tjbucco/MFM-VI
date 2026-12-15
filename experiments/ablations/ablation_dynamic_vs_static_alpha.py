@@ -551,7 +551,7 @@ def _run_cavi_job(args_tuple) -> dict:
         G0 = build_indep_G0(Y, 6.0)
         cls = AblationCAVI_StudentTIndep
         fam_kw = dict(df=6.0)
-        init_mode = "multiscale_random"
+        init_mode = "random"
         n_restarts = int(cfg["soil_restarts"])
         max_iter, tol = 400, 1e-5
     else:
@@ -813,7 +813,7 @@ def parse_args():
     ap.add_argument("--imbalanced6-restarts", type=int, default=10)
     ap.add_argument("--thyroid-restarts", type=int, default=10)
     ap.add_argument("--soil-restarts", type=int, default=15)
-    ap.add_argument("--pendigits-restarts", type=int, default=8)
+    ap.add_argument("--pendigits-restarts", type=int, default=10)
     ap.add_argument("--pendigits-n-iter", type=int, default=500)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--self-test", action="store_true", help="Run parity + algebraic + monotonicity self-test and exit")

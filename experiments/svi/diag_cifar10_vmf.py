@@ -699,7 +699,7 @@ def main():
                     T=int(args.T),
                     a0=1.0,
                     b0=0.3,
-                    init="multiscale_random",
+                    init="random",
                     init_size=int(args.init_size),
                     diag_size=int(args.diag_size),
                     restarts=int(args.restarts),

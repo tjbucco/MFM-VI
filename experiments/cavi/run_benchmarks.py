@@ -48,6 +48,7 @@ from experiments.common import (
     extract_baseline_cavi_params,
     extract_cavi_baseline_dict as _extract_cavi_baseline_dict,
     extract_cavi_params,
+    extract_elbo_history,
     generate_hetero8,
     generate_sim4_data,
     load_fear_data,
@@ -128,6 +129,29 @@ def _fit_baseline_categorical(kind: str, Y_oh: np.ndarray, T: int, alpha0: float
     return res
 
 
+def _mfm_variant_entries(cfg: dict, default_variant: str = "untied") -> list[tuple[str, str]]:
+    if cfg.get("both_mfm_variants", False):
+        return [("MFM_tied", "tied"), ("MFM_untied", "untied")]
+    return [("MFM", cfg.get("mfm_variant", default_variant))]
+
+
+def _format_cavi_progress_line(row: dict, ari_method: str | None = None) -> str:
+    parts = []
+    for m in ("MFM", "MFM_tied", "MFM_untied", "DP", "SFM01", "SFM1", "FMELBO", "TS"):
+        kp_k = f"{m}_Kplus"
+        if kp_k not in row or pd.isna(row[kp_k]):
+            continue
+        seg = f"{m} K+={row[kp_k]:.2f}"
+        if f"{m}_ARI" in row and pd.notna(row[f"{m}_ARI"]):
+            seg += f" ARI={row[f'{m}_ARI']:.3f}"
+        if m == ari_method and f"{m}_ARI_heldout" in row and pd.notna(row[f"{m}_ARI_heldout"]):
+            seg += f" (held={row[f'{m}_ARI_heldout']:.3f})"
+        if f"{m}_stern_mae" in row and pd.notna(row[f"{m}_stern_mae"]) and m in ("MFM", "MFM_tied", "MFM_untied"):
+            seg += f" MAE={row[f'{m}_stern_mae']:.3f}"
+        parts.append(seg)
+    return " | ".join(parts)
+
+
 # =====================================================================
 # Single-trial workers
 # =====================================================================
@@ -162,93 +186,104 @@ def _sim4_one_task(args_tuple):
 
     T = cfg["T"]
     sF = cfg.get("sF", None)
-    mfm_variant = cfg.get("mfm_variant", "tied")
 
     row = dict(N=N, trial=tr + 1, K_true=K_true)
     pmfs = {}
+    elbo_histories = {}
 
     # 1. MFM-CAVI
-    if cfg["atom_class"] in ("indep", "indep_fixed"):
-        mfm_out = next(iter(run_gaussian_cavi_methods(
-            Y, mcfg, n_restarts=cfg["restarts"], max_iter=cfg["max_iter"], tol=cfg["tol"],
-            n_mc_samples=cfg["n_mc_samples"], seed=inf_seed,
-            atom_classes=[cfg["atom_class"]],
-            cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
-            cavi_init=cfg["init"],
-            mfm_variants=[mfm_variant],
-            sF=sF,
-        ).values()))
-    else:
-        mfm_out = run_mfm_cavi_once(
-            Y, mcfg, atom_class=cfg["atom_class"], n_restarts=cfg["restarts"],
-            sort_atoms=cfg["sort_atoms"], max_iter=cfg["max_iter"], tol=cfg["tol"],
-            n_mc_samples=cfg["n_mc_samples"], seed=inf_seed, init=cfg["init"],
-            mfm_variant=mfm_variant,
-        )
-    e_mu, e_cov, e_eta = extract_cavi_params(mfm_out["model"])
-    rec = match_and_score_params(occ_mu, occ_cov, occ_eta, e_mu, e_cov, e_eta)
-    row["MFM_Kplus"] = float(mfm_out["E_K_plus"])
-    row["MFM_mode"] = int(mfm_out["K_plus_mode"])
-    row["MFM_exact"] = int(mfm_out["K_plus_mode"] == K_true)
-    row["MFM_ARI"] = float(adjusted_rand_score(z_true, mfm_out["assignments"]))
-    row["MFM_mu_rmse"] = float(rec["rmse_mu"])
-    row["MFM_pll"] = float(mfm_out["model"].predictive_log_lik(Y_te))
-    row["MFM_time"] = float(mfm_out["elapsed_sec"])
-    pmfs["MFM"] = np.asarray(mfm_out["p_Kplus"], dtype=float).tolist()
-    pmfs["MFM_qK"] = np.asarray(mfm_out["p_K"], dtype=float).tolist()
+    qk_warmup = int(cfg.get("qk_warmup", 0))
+    for mkey, mfm_variant in _mfm_variant_entries(cfg, "tied"):
+        if cfg["atom_class"] in ("indep", "indep_fixed"):
+            mfm_out = next(iter(run_gaussian_cavi_methods(
+                Y, mcfg, n_restarts=cfg["restarts"], max_iter=cfg["max_iter"], tol=cfg["tol"],
+                n_mc_samples=cfg["n_mc_samples"], seed=inf_seed,
+                atom_classes=[cfg["atom_class"]],
+                cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
+                cavi_init=cfg["init"],
+                mfm_variants=[mfm_variant],
+                sF=sF,
+                qk_warmup=qk_warmup,
+            ).values()))
+        else:
+            mfm_out = run_mfm_cavi_once(
+                Y, mcfg, atom_class=cfg["atom_class"], n_restarts=cfg["restarts"],
+                sort_atoms=cfg["sort_atoms"], max_iter=cfg["max_iter"], tol=cfg["tol"],
+                n_mc_samples=cfg["n_mc_samples"], seed=inf_seed, init=cfg["init"],
+                mfm_variant=mfm_variant,
+                qk_warmup=qk_warmup,
+            )
+        e_mu, e_cov, e_eta = extract_cavi_params(mfm_out["model"])
+        rec = match_and_score_params(occ_mu, occ_cov, occ_eta, e_mu, e_cov, e_eta)
+        row[f"{mkey}_Kplus"] = float(mfm_out["E_K_plus"])
+        row[f"{mkey}_mode"] = int(mfm_out["K_plus_mode"])
+        row[f"{mkey}_exact"] = int(mfm_out["K_plus_mode"] == K_true)
+        row[f"{mkey}_ARI"] = float(adjusted_rand_score(z_true, mfm_out["assignments"]))
+        row[f"{mkey}_mu_rmse"] = float(rec["rmse_mu"])
+        row[f"{mkey}_pll"] = float(mfm_out["model"].predictive_log_lik(Y_te))
+        row[f"{mkey}_time"] = float(mfm_out["elapsed_sec"])
+        pmfs[mkey] = np.asarray(mfm_out["p_Kplus"], dtype=float).tolist()
+        pmfs[f"{mkey}_qK"] = np.asarray(mfm_out["p_K"], dtype=float).tolist()
+        eh = extract_elbo_history(mfm_out["model"])
+        if eh:
+            elbo_histories[mkey] = eh
 
     # 2. CAVI baselines: DP, SFM01, SFM1 (strictly matched atom prior & s2=b0=0.3)
-    for key, bkind, alpha0 in (
-        ("DP", "DP", 0.0),
-        ("SFM01", "SFM", 0.01 * T),
-        ("SFM1", "SFM", 1.0 * T),
-    ):
-        bout = _fit_baseline_gaussian(
-            bkind, Y, mcfg, alpha0=alpha0, atom_class=cfg["atom_class"],
-            init=cfg["init"], n_restarts=cfg["restarts"], max_iter=cfg["max_iter"],
-            tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=inf_seed, s2=0.3, sF=sF,
-        )
-        e_mu_b, e_cov_b, e_eta_b = extract_baseline_cavi_params(bout["model"])
-        rec_b = match_and_score_params(occ_mu, occ_cov, occ_eta, e_mu_b, e_cov_b, e_eta_b)
-        row[f"{key}_Kplus"] = float(bout["E_K_plus"])
-        row[f"{key}_mode"] = int(bout["K_plus_mode"])
-        row[f"{key}_exact"] = int(bout["K_plus_mode"] == K_true)
-        row[f"{key}_ARI"] = float(adjusted_rand_score(z_true, bout["assignments"]))
-        row[f"{key}_mu_rmse"] = float(rec_b["rmse_mu"])
-        row[f"{key}_pll"] = float(bout["model"].predictive_log_lik(Y_te))
-        row[f"{key}_time"] = float(bout["elapsed_sec"])
-        pmfs[key] = np.asarray(bout["p_Kplus"], dtype=float).tolist()
-
-    # 2b. Independent Finite-Mixture VI + ELBO model selection (FM-ELBO, k=1..T)
-    if cfg.get("run_fmelbo", True):
-        from scipy.special import logsumexp as _lse
-        from scipy.stats import betanbinom as _bnb
-        _elbos, _cands, _t_fmelbo = np.empty(T, dtype=float), [], 0.0
-        for _k in range(1, T + 1):
-            _mcfg_k = dict(mcfg)
-            _mcfg_k["T"] = _k
-            _ok = _fit_baseline_gaussian(
-                "SFM", Y, _mcfg_k, alpha0=1.0 * _k, atom_class=cfg["atom_class"],
+    if cfg.get("run_baselines", True):
+        for key, bkind, alpha0 in (
+            ("DP", "DP", 0.0),
+            ("SFM01", "SFM", 0.01 * T),
+            ("SFM1", "SFM", 1.0 * T),
+        ):
+            bout = _fit_baseline_gaussian(
+                bkind, Y, mcfg, alpha0=alpha0, atom_class=cfg["atom_class"],
                 init=cfg["init"], n_restarts=cfg["restarts"], max_iter=cfg["max_iter"],
                 tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=inf_seed, s2=0.3, sF=sF,
             )
-            _t_fmelbo += float(_ok["elapsed_sec"])
-            _elbos[_k - 1] = float(_ok["model"].elbo()[0])
-            _cands.append(_ok)
-        _lp = _bnb.logpmf(np.arange(T, dtype=int), 1.0, 4.0, 3.0)
-        _lpost = (_lp - _lse(_lp)) + _elbos
-        _best_f = _cands[int(np.argmax(_lpost))]
-        _e_mu_f, _e_cov_f, _e_eta_f = extract_baseline_cavi_params(_best_f["model"])
-        _rec_f = match_and_score_params(occ_mu, occ_cov, occ_eta, _e_mu_f, _e_cov_f, _e_eta_f)
-        row["FMELBO_Kplus"] = float(_best_f["E_K_plus"])
-        row["FMELBO_mode"] = int(_best_f["K_plus_mode"])
-        row["FMELBO_exact"] = int(_best_f["K_plus_mode"] == K_true)
-        row["FMELBO_ARI"] = float(adjusted_rand_score(z_true, _best_f["assignments"]))
-        row["FMELBO_mu_rmse"] = float(_rec_f["rmse_mu"])
-        row["FMELBO_pll"] = float(_best_f["model"].predictive_log_lik(Y_te))
-        row["FMELBO_time"] = float(_t_fmelbo)
-        pmfs["FMELBO"] = _pad_pmf(_best_f["p_Kplus"], T).tolist()
-        pmfs["FMELBO_qK"] = np.exp(_lpost - _lse(_lpost)).tolist()
+            e_mu_b, e_cov_b, e_eta_b = extract_baseline_cavi_params(bout["model"])
+            rec_b = match_and_score_params(occ_mu, occ_cov, occ_eta, e_mu_b, e_cov_b, e_eta_b)
+            row[f"{key}_Kplus"] = float(bout["E_K_plus"])
+            row[f"{key}_mode"] = int(bout["K_plus_mode"])
+            row[f"{key}_exact"] = int(bout["K_plus_mode"] == K_true)
+            row[f"{key}_ARI"] = float(adjusted_rand_score(z_true, bout["assignments"]))
+            row[f"{key}_mu_rmse"] = float(rec_b["rmse_mu"])
+            row[f"{key}_pll"] = float(bout["model"].predictive_log_lik(Y_te))
+            row[f"{key}_time"] = float(bout["elapsed_sec"])
+            pmfs[key] = np.asarray(bout["p_Kplus"], dtype=float).tolist()
+            eh = extract_elbo_history(bout["model"])
+            if eh:
+                elbo_histories[key] = eh
+
+        # 2b. Independent Finite-Mixture VI + ELBO model selection (FM-ELBO, k=1..T)
+        if cfg.get("run_fmelbo", True):
+            from scipy.special import logsumexp as _lse
+            from scipy.stats import betanbinom as _bnb
+            _elbos, _cands, _t_fmelbo = np.empty(T, dtype=float), [], 0.0
+            for _k in range(1, T + 1):
+                _mcfg_k = dict(mcfg)
+                _mcfg_k["T"] = _k
+                _ok = _fit_baseline_gaussian(
+                    "SFM", Y, _mcfg_k, alpha0=1.0 * _k, atom_class=cfg["atom_class"],
+                    init=cfg["init"], n_restarts=cfg["restarts"], max_iter=cfg["max_iter"],
+                    tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=inf_seed, s2=0.3, sF=sF,
+                )
+                _t_fmelbo += float(_ok["elapsed_sec"])
+                _elbos[_k - 1] = float(_ok["model"].elbo()[0])
+                _cands.append(_ok)
+            _lp = _bnb.logpmf(np.arange(T, dtype=int), 1.0, 4.0, 3.0)
+            _lpost = (_lp - _lse(_lp)) + _elbos
+            _best_f = _cands[int(np.argmax(_lpost))]
+            _e_mu_f, _e_cov_f, _e_eta_f = extract_baseline_cavi_params(_best_f["model"])
+            _rec_f = match_and_score_params(occ_mu, occ_cov, occ_eta, _e_mu_f, _e_cov_f, _e_eta_f)
+            row["FMELBO_Kplus"] = float(_best_f["E_K_plus"])
+            row["FMELBO_mode"] = int(_best_f["K_plus_mode"])
+            row["FMELBO_exact"] = int(_best_f["K_plus_mode"] == K_true)
+            row["FMELBO_ARI"] = float(adjusted_rand_score(z_true, _best_f["assignments"]))
+            row["FMELBO_mu_rmse"] = float(_rec_f["rmse_mu"])
+            row["FMELBO_pll"] = float(_best_f["model"].predictive_log_lik(Y_te))
+            row["FMELBO_time"] = float(_t_fmelbo)
+            pmfs["FMELBO"] = _pad_pmf(_best_f["p_Kplus"], T).tolist()
+            pmfs["FMELBO_qK"] = np.exp(_lpost - _lse(_lpost)).tolist()
 
     # 3. Optional R Telescoping Sampler (matched sF)
     if run_ts and rscript_str:
@@ -284,7 +319,7 @@ def _sim4_one_task(args_tuple):
         pmfs["TS_pK"] = _pad_pmf(ts_out["p_K"], T).tolist()
 
     row["wall_s"] = time.perf_counter() - t0
-    return row, pmfs
+    return row, pmfs, elbo_histories
 
 
 def _thyroid_one_trial(args_tuple):
@@ -300,7 +335,7 @@ def _thyroid_one_trial(args_tuple):
     T = cfg["T"]
     sF = cfg.get("sF", 12.0)
     restarts = cfg["restarts"]
-    mfm_variant = cfg.get("mfm_variant", "untied")
+    mfm_entries = _mfm_variant_entries(cfg, "untied")
 
     class _NS:
         pass
@@ -314,44 +349,48 @@ def _thyroid_one_trial(args_tuple):
     mcfg = build_thyroid_cavi_config(Y, T, ns)
 
     # Full-dataset fits
+    qk_warmup = int(cfg.get("qk_warmup", 0))
     cavi_res = {}
-    mfm_out = run_gaussian_cavi_methods(
-        Y, mcfg, n_restarts=restarts, max_iter=cfg["max_iter"],
-        tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=trial_seed,
-        atom_classes=[cfg["atom_class"]],
-        cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
-        cavi_init=cfg["init"],
-        mfm_variants=[mfm_variant],
-        sF=sF,
-    )
-    cavi_res["MFM"] = next(iter(mfm_out.values()))
-    for key, bkind, alpha0 in (("DP", "DP", 0.0), ("SFM01", "SFM", 0.01 * T), ("SFM1", "SFM", 1.0 * T)):
-        cavi_res[key] = _fit_baseline_gaussian(
-            bkind, Y, mcfg, alpha0=alpha0, atom_class=cfg["atom_class"],
-            init=cfg["init"], n_restarts=restarts, max_iter=cfg["max_iter"],
-            tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=trial_seed, s2=0.3, sF=sF,
+    for mkey, mfm_variant in mfm_entries:
+        mfm_out = run_gaussian_cavi_methods(
+            Y, mcfg, n_restarts=restarts, max_iter=cfg["max_iter"],
+            tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=trial_seed,
+            atom_classes=[cfg["atom_class"]],
+            cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
+            cavi_init=cfg["init"],
+            mfm_variants=[mfm_variant],
+            sF=sF,
+            qk_warmup=qk_warmup,
         )
-    if cfg.get("run_fmelbo", True):
-        from scipy.special import logsumexp as _lse
-        from scipy.stats import betanbinom as _bnb
-        _elbos, _cands, _t_fmelbo = np.empty(T, dtype=float), [], 0.0
-        for _k in range(1, T + 1):
-            _mcfg_k = dict(mcfg)
-            _mcfg_k["T"] = _k
-            _ok = _fit_baseline_gaussian(
-                "SFM", Y, _mcfg_k, alpha0=1.0 * _k, atom_class=cfg["atom_class"],
+        cavi_res[mkey] = next(iter(mfm_out.values()))
+    if cfg.get("run_baselines", True):
+        for key, bkind, alpha0 in (("DP", "DP", 0.0), ("SFM01", "SFM", 0.01 * T), ("SFM1", "SFM", 1.0 * T)):
+            cavi_res[key] = _fit_baseline_gaussian(
+                bkind, Y, mcfg, alpha0=alpha0, atom_class=cfg["atom_class"],
                 init=cfg["init"], n_restarts=restarts, max_iter=cfg["max_iter"],
                 tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=trial_seed, s2=0.3, sF=sF,
             )
-            _t_fmelbo += float(_ok["elapsed_sec"])
-            _elbos[_k - 1] = float(_ok["model"].elbo()[0])
-            _cands.append(_ok)
-        _lp = _bnb.logpmf(np.arange(T, dtype=int), 1.0, 4.0, 3.0)
-        _lpost = (_lp - _lse(_lp)) + _elbos
-        _best_f = dict(_cands[int(np.argmax(_lpost))])
-        _best_f["elapsed_sec"] = float(_t_fmelbo)
-        _best_f["p_K"] = np.exp(_lpost - _lse(_lpost))
-        cavi_res["FMELBO"] = _best_f
+        if cfg.get("run_fmelbo", True):
+            from scipy.special import logsumexp as _lse
+            from scipy.stats import betanbinom as _bnb
+            _elbos, _cands, _t_fmelbo = np.empty(T, dtype=float), [], 0.0
+            for _k in range(1, T + 1):
+                _mcfg_k = dict(mcfg)
+                _mcfg_k["T"] = _k
+                _ok = _fit_baseline_gaussian(
+                    "SFM", Y, _mcfg_k, alpha0=1.0 * _k, atom_class=cfg["atom_class"],
+                    init=cfg["init"], n_restarts=restarts, max_iter=cfg["max_iter"],
+                    tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=trial_seed, s2=0.3, sF=sF,
+                )
+                _t_fmelbo += float(_ok["elapsed_sec"])
+                _elbos[_k - 1] = float(_ok["model"].elbo()[0])
+                _cands.append(_ok)
+            _lp = _bnb.logpmf(np.arange(T, dtype=int), 1.0, 4.0, 3.0)
+            _lpost = (_lp - _lse(_lp)) + _elbos
+            _best_f = dict(_cands[int(np.argmax(_lpost))])
+            _best_f["elapsed_sec"] = float(_t_fmelbo)
+            _best_f["p_K"] = np.exp(_lpost - _lse(_lpost))
+            cavi_res["FMELBO"] = _best_f
 
     ts_res = None
     if run_ts and rscript_exe is not None:
@@ -374,21 +413,24 @@ def _thyroid_one_trial(args_tuple):
         for fold_i, (tr_idx, te_idx) in enumerate(splits):
             Y_tr, Y_te = Y[tr_idx], Y[te_idx]
             cfg_tr = build_thyroid_cavi_config(Y_tr, T, ns)
-            mfm_tr = next(iter(run_gaussian_cavi_methods(
-                Y_tr, cfg_tr, n_restarts=restarts, max_iter=cfg["max_iter"],
-                tol=cfg["tol"], n_mc_samples=1000, seed=trial_seed + fold_i,
-                atom_classes=[cfg["atom_class"]],
-                cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
-                cavi_init=cfg["init"], mfm_variants=[mfm_variant], sF=sF,
-            ).values()))
-            pll_accum["MFM"].append(float(mfm_tr["model"].predictive_log_lik(Y_te)))
-            for key, bkind, alpha0 in (("DP", "DP", 0.0), ("SFM01", "SFM", 0.01 * T), ("SFM1", "SFM", 1.0 * T)):
-                b_tr = _fit_baseline_gaussian(
-                    bkind, Y_tr, cfg_tr, alpha0=alpha0, atom_class=cfg["atom_class"],
-                    init=cfg["init"], n_restarts=restarts, max_iter=cfg["max_iter"],
-                    tol=cfg["tol"], n_mc_samples=1000, seed=trial_seed + fold_i, s2=0.3, sF=sF,
-                )
-                pll_accum[key].append(float(b_tr["model"].predictive_log_lik(Y_te)))
+            for mkey, mfm_variant in mfm_entries:
+                mfm_tr = next(iter(run_gaussian_cavi_methods(
+                    Y_tr, cfg_tr, n_restarts=restarts, max_iter=cfg["max_iter"],
+                    tol=cfg["tol"], n_mc_samples=1000, seed=trial_seed + fold_i,
+                    atom_classes=[cfg["atom_class"]],
+                    cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
+                    cavi_init=cfg["init"], mfm_variants=[mfm_variant], sF=sF,
+                    qk_warmup=qk_warmup,
+                ).values()))
+                pll_accum[mkey].append(float(mfm_tr["model"].predictive_log_lik(Y_te)))
+            if cfg.get("run_baselines", True):
+                for key, bkind, alpha0 in (("DP", "DP", 0.0), ("SFM01", "SFM", 0.01 * T), ("SFM1", "SFM", 1.0 * T)):
+                    b_tr = _fit_baseline_gaussian(
+                        bkind, Y_tr, cfg_tr, alpha0=alpha0, atom_class=cfg["atom_class"],
+                        init=cfg["init"], n_restarts=restarts, max_iter=cfg["max_iter"],
+                        tol=cfg["tol"], n_mc_samples=1000, seed=trial_seed + fold_i, s2=0.3, sF=sF,
+                    )
+                    pll_accum[key].append(float(b_tr["model"].predictive_log_lik(Y_te)))
             if run_ts and rscript_exe is not None:
                 ts_tr = run_r_gaussian_ts(
                     Y_tr=Y_tr, Y_te=Y_te, rscript_exe=rscript_exe, work_dir=Path(cfg["r_work_dir"]),
@@ -401,6 +443,7 @@ def _thyroid_one_trial(args_tuple):
 
     row = dict(trial=tr + 1, seed=trial_seed, K_true=K_true)
     pmfs = {}
+    elbo_histories = {}
     ts_assign = ts_res["assignments"] if ts_res is not None else None
     for key, res in cavi_res.items():
         z = np.asarray(res["assignments"]).astype(int).ravel()
@@ -416,12 +459,16 @@ def _thyroid_one_trial(args_tuple):
         row[f"{key}_pll"] = float(np.mean(pll_accum[key])) if pll_accum[key] else float("nan")
         row[f"{key}_time"] = float(res["elapsed_sec"])
         pmfs[key] = pmf.tolist()
-        if key == "MFM":
-            pmfs["MFM_qK"] = _pad_pmf(res["p_K"], T).tolist()
+        if key in ("MFM", "MFM_tied", "MFM_untied"):
+            pmfs[f"{key}_qK"] = _pad_pmf(res["p_K"], T).tolist()
         if key == "TS":
             pmfs["TS_pK"] = _pad_pmf(res["p_K"], T).tolist()
+        if key not in ("FMELBO", "TS") and "model" in res:
+            eh = extract_elbo_history(res["model"])
+            if eh:
+                elbo_histories[key] = eh
     row["wall_s"] = time.perf_counter() - t0
-    return row, pmfs
+    return row, pmfs, elbo_histories
 
 
 def _fear_one_trial(args_tuple):
@@ -437,43 +484,49 @@ def _fear_one_trial(args_tuple):
     T = cfg["T"]
     a_dir0 = cfg.get("a_dir0", 1.0)
     restarts = cfg["restarts"]
+    mfm_entries = _mfm_variant_entries(cfg, "untied")
 
+    qk_warmup = int(cfg.get("qk_warmup", 0))
     cavi_res = {}
-    mfm_out = run_categorical_cavi_methods(
-        Y_oh, T=T, a0=1.0, b0=0.30, a_dir0=a_dir0,
-        n_restarts=restarts, max_iter=cfg["max_iter"], tol=cfg["tol"],
-        n_mc_samples=cfg["n_mc_samples"], seed=trial_seed,
-        cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
-        cavi_init=cfg["init"],
-    )
-    cavi_res["MFM"] = next(iter(mfm_out.values()))
-    for key, bkind, alpha0 in (("DP", "DP", 0.0), ("SFM01", "SFM", 0.01 * T), ("SFM1", "SFM", 1.0 * T)):
-        cavi_res[key] = _fit_baseline_categorical(
-            bkind, Y_oh, T=T, alpha0=alpha0, init=cfg["init"],
-            n_restarts=restarts, max_iter=cfg["max_iter"],
-            tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=trial_seed,
-            s2=0.3, a_dir0=a_dir0,
+    for mkey, mfm_variant in mfm_entries:
+        mfm_out = run_categorical_cavi_methods(
+            Y_oh, T=T, a0=1.0, b0=0.30, a_dir0=a_dir0,
+            n_restarts=restarts, max_iter=cfg["max_iter"], tol=cfg["tol"],
+            n_mc_samples=cfg["n_mc_samples"], seed=trial_seed,
+            cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
+            cavi_init=cfg["init"],
+            mfm_variants=[mfm_variant],
+            qk_warmup=qk_warmup,
         )
-    if cfg.get("run_fmelbo", True):
-        from scipy.special import logsumexp as _lse
-        from scipy.stats import betanbinom as _bnb
-        _elbos, _cands, _t_fmelbo = np.empty(T, dtype=float), [], 0.0
-        for _k in range(1, T + 1):
-            _ok = _fit_baseline_categorical(
-                "SFM", Y_oh, T=_k, alpha0=1.0 * _k, init=cfg["init"],
+        cavi_res[mkey] = next(iter(mfm_out.values()))
+    if cfg.get("run_baselines", True):
+        for key, bkind, alpha0 in (("DP", "DP", 0.0), ("SFM01", "SFM", 0.01 * T), ("SFM1", "SFM", 1.0 * T)):
+            cavi_res[key] = _fit_baseline_categorical(
+                bkind, Y_oh, T=T, alpha0=alpha0, init=cfg["init"],
                 n_restarts=restarts, max_iter=cfg["max_iter"],
                 tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=trial_seed,
                 s2=0.3, a_dir0=a_dir0,
             )
-            _t_fmelbo += float(_ok["elapsed_sec"])
-            _elbos[_k - 1] = float(_ok["model"].elbo()[0])
-            _cands.append(_ok)
-        _lp = _bnb.logpmf(np.arange(T, dtype=int), 1.0, 4.0, 3.0)
-        _lpost = (_lp - _lse(_lp)) + _elbos
-        _best_f = dict(_cands[int(np.argmax(_lpost))])
-        _best_f["elapsed_sec"] = float(_t_fmelbo)
-        _best_f["p_K"] = np.exp(_lpost - _lse(_lpost))
-        cavi_res["FMELBO"] = _best_f
+        if cfg.get("run_fmelbo", True):
+            from scipy.special import logsumexp as _lse
+            from scipy.stats import betanbinom as _bnb
+            _elbos, _cands, _t_fmelbo = np.empty(T, dtype=float), [], 0.0
+            for _k in range(1, T + 1):
+                _ok = _fit_baseline_categorical(
+                    "SFM", Y_oh, T=_k, alpha0=1.0 * _k, init=cfg["init"],
+                    n_restarts=restarts, max_iter=cfg["max_iter"],
+                    tol=cfg["tol"], n_mc_samples=cfg["n_mc_samples"], seed=trial_seed,
+                    s2=0.3, a_dir0=a_dir0,
+                )
+                _t_fmelbo += float(_ok["elapsed_sec"])
+                _elbos[_k - 1] = float(_ok["model"].elbo()[0])
+                _cands.append(_ok)
+            _lp = _bnb.logpmf(np.arange(T, dtype=int), 1.0, 4.0, 3.0)
+            _lpost = (_lp - _lse(_lp)) + _elbos
+            _best_f = dict(_cands[int(np.argmax(_lpost))])
+            _best_f["elapsed_sec"] = float(_t_fmelbo)
+            _best_f["p_K"] = np.exp(_lpost - _lse(_lpost))
+            cavi_res["FMELBO"] = _best_f
 
     ts_res = None
     if run_ts and rscript_exe is not None:
@@ -495,22 +548,26 @@ def _fear_one_trial(args_tuple):
         else:
             splits = list(KFold(n_splits=cfg["cv_folds"], shuffle=True, random_state=trial_seed).split(Y_int))
         for fold_i, (tr_idx, te_idx) in enumerate(splits):
-            mfm_tr = next(iter(run_categorical_cavi_methods(
-                Y_oh[tr_idx], T=T, a0=1.0, b0=0.30, a_dir0=a_dir0,
-                n_restarts=restarts, max_iter=cfg["max_iter"], tol=cfg["tol"],
-                n_mc_samples=1000, seed=trial_seed + fold_i,
-                cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
-                cavi_init=cfg["init"],
-            ).values()))
-            pll_accum["MFM"].append(float(mfm_tr["model"].predictive_log_lik(Y_oh[te_idx])))
-            for key, bkind, alpha0 in (("DP", "DP", 0.0), ("SFM01", "SFM", 0.01 * T), ("SFM1", "SFM", 1.0 * T)):
-                b_tr = _fit_baseline_categorical(
-                    bkind, Y_oh[tr_idx], T=T, alpha0=alpha0, init=cfg["init"],
-                    n_restarts=restarts, max_iter=cfg["max_iter"],
-                    tol=cfg["tol"], n_mc_samples=1000, seed=trial_seed + fold_i,
-                    s2=0.3, a_dir0=a_dir0,
-                )
-                pll_accum[key].append(float(b_tr["model"].predictive_log_lik(Y_oh[te_idx])))
+            for mkey, mfm_variant in mfm_entries:
+                mfm_tr = next(iter(run_categorical_cavi_methods(
+                    Y_oh[tr_idx], T=T, a0=1.0, b0=0.30, a_dir0=a_dir0,
+                    n_restarts=restarts, max_iter=cfg["max_iter"], tol=cfg["tol"],
+                    n_mc_samples=1000, seed=trial_seed + fold_i,
+                    cavi_algos=["mfm_sorted"] if cfg["sort_atoms"] else ["mfm"],
+                    cavi_init=cfg["init"],
+                    mfm_variants=[mfm_variant],
+                    qk_warmup=qk_warmup,
+                ).values()))
+                pll_accum[mkey].append(float(mfm_tr["model"].predictive_log_lik(Y_oh[te_idx])))
+            if cfg.get("run_baselines", True):
+                for key, bkind, alpha0 in (("DP", "DP", 0.0), ("SFM01", "SFM", 0.01 * T), ("SFM1", "SFM", 1.0 * T)):
+                    b_tr = _fit_baseline_categorical(
+                        bkind, Y_oh[tr_idx], T=T, alpha0=alpha0, init=cfg["init"],
+                        n_restarts=restarts, max_iter=cfg["max_iter"],
+                        tol=cfg["tol"], n_mc_samples=1000, seed=trial_seed + fold_i,
+                        s2=0.3, a_dir0=a_dir0,
+                    )
+                    pll_accum[key].append(float(b_tr["model"].predictive_log_lik(Y_oh[te_idx])))
             if run_ts and rscript_exe is not None:
                 ts_tr = run_r_lca_ts(
                     Y_int_tr=Y_int[tr_idx], Y_int_te=Y_int[te_idx], rscript_exe=rscript_exe,
@@ -524,6 +581,7 @@ def _fear_one_trial(args_tuple):
     row = dict(trial=tr + 1, seed=trial_seed, K_true=K_true)
     pmfs = {}
     profiles = {}
+    elbo_histories = {}
     ts_assign = ts_res["assignments"] if ts_res is not None else None
     for key, res in cavi_res.items():
         z = np.asarray(res["assignments"]).astype(int).ravel()
@@ -541,12 +599,16 @@ def _fear_one_trial(args_tuple):
         row[f"{key}_time"] = float(res["elapsed_sec"])
         pmfs[key] = pmf.tolist()
         profiles[key] = dict(pi=m_pi.tolist(), eta=m_eta.tolist())
-        if key == "MFM":
-            pmfs["MFM_qK"] = _pad_pmf(res["p_K"], T).tolist()
+        if key in ("MFM", "MFM_tied", "MFM_untied"):
+            pmfs[f"{key}_qK"] = _pad_pmf(res["p_K"], T).tolist()
         if key == "TS":
             pmfs["TS_pK"] = _pad_pmf(res["p_K"], T).tolist()
+        if key not in ("FMELBO", "TS") and "model" in res:
+            eh = extract_elbo_history(res["model"])
+            if eh:
+                elbo_histories[key] = eh
     row["wall_s"] = time.perf_counter() - t0
-    return row, pmfs, profiles
+    return row, pmfs, profiles, elbo_histories
 
 
 def _soil_one_trial(args_tuple):
@@ -564,12 +626,12 @@ def _soil_one_trial(args_tuple):
     G0 = build_indep_G0(Y_fit, cfg["sF"])
 
     if cfg["atom_class"] == "studentt_indep":
-        cls_mfm = CAVI_TiedMFM_StudentTIndep if cfg["mfm_variant"] == "tied" else CAVI_MFM_StudentTIndep
+        cls_tied, cls_untied = CAVI_TiedMFM_StudentTIndep, CAVI_MFM_StudentTIndep
         cls_dp = DPMixtureCAVI_StudentTIndep
         cls_sfm = FiniteMixtureCAVI_StudentTIndep
         fam_kw = dict(df=float(cfg["df"]))
     elif cfg["atom_class"] == "indep":
-        cls_mfm = CAVI_TiedMFM_GaussianIndep if cfg["mfm_variant"] == "tied" else CAVI_MFM_GaussianIndep
+        cls_tied, cls_untied = CAVI_TiedMFM_GaussianIndep, CAVI_MFM_GaussianIndep
         cls_dp = DPMixtureCAVI_GaussianIndep
         cls_sfm = FiniteMixtureCAVI_GaussianIndep
         fam_kw = {}
@@ -601,26 +663,39 @@ def _soil_one_trial(args_tuple):
         row_d[f"{key}_NMI_heldout"] = float(normalized_mutual_info_score(y_held, z_held))
         row_d[f"{key}_time"] = float(elapsed)
         pmf_d[key] = _pad_pmf(ps["K_plus_pmf"], T).tolist()
-        if key == "MFM" and "q_K" in ps:
-            pmf_d["MFM_qK"] = _pad_pmf(ps["q_K"], T).tolist()
+        if key in ("MFM", "MFM_tied", "MFM_untied") and "q_K" in ps:
+            pmf_d[f"{key}_qK"] = _pad_pmf(ps["q_K"], T).tolist()
 
     row = dict(trial=tr + 1, seed=trial_seed, K_true=K_true)
     pmfs = {}
+    elbo_histories = {}
 
-    for key, cls, extra in (
-        ("MFM", cls_mfm, dict(**mfm_prior, sort_atoms=cfg["sort_atoms"])),
-        ("DP", cls_dp, dict(s1=1.0, s2=0.3)),
-        ("SFM01", cls_sfm, dict(alpha0=0.01 * T)),
-        ("SFM1", cls_sfm, dict(alpha0=1.0 * T)),
-    ):
+    qk_warmup = int(cfg.get("qk_warmup", 0))
+    jobs = []
+    for mkey, mfm_variant in _mfm_variant_entries(cfg, "untied"):
+        if mfm_variant == "tied":
+            jobs.append((mkey, cls_tied, dict(**mfm_prior, sort_atoms=cfg["sort_atoms"]), dict(qk_warmup=qk_warmup)))
+        else:
+            jobs.append((mkey, cls_untied, dict(**mfm_prior, sort_atoms=cfg["sort_atoms"], keep_r_tol=0.0), dict(qk_warmup=qk_warmup)))
+    if cfg.get("run_baselines", True):
+        jobs.extend([
+            ("DP", cls_dp, dict(s1=1.0, s2=0.3), {}),
+            ("SFM01", cls_sfm, dict(alpha0=0.01 * T), {}),
+            ("SFM1", cls_sfm, dict(alpha0=1.0 * T), {}),
+        ])
+
+    for key, cls, extra, fit_extra in jobs:
         t1 = time.perf_counter()
         m = cls(Y_fit, **common, **extra).fit(
-            max_iter=cfg["max_iter"], tol=cfg["tol"], n_restarts=cfg["restarts"], verbose=False
+            max_iter=cfg["max_iter"], tol=cfg["tol"], n_restarts=cfg["restarts"], verbose=False, **fit_extra
         )
         _record(key, m, time.perf_counter() - t1, row, pmfs)
+        eh = extract_elbo_history(m)
+        if eh:
+            elbo_histories[key] = eh
 
     # Independent Finite-Mixture VI + ELBO model selection (FM-ELBO, k=1..T)
-    if cfg.get("run_fmelbo", True):
+    if cfg.get("run_baselines", True) and cfg.get("run_fmelbo", True):
         from scipy.special import logsumexp as _lse
         from scipy.stats import betanbinom as _bnb
         _elbos, _cands, _t_fmelbo = np.empty(T, dtype=float), [], 0.0
@@ -641,14 +716,17 @@ def _soil_one_trial(args_tuple):
         pmfs["FMELBO_qK"] = np.exp(_lpost - _lse(_lpost)).tolist()
 
     row["wall_s"] = time.perf_counter() - t0
-    return row, pmfs
+    return row, pmfs, elbo_histories
 
 
 # =====================================================================
 # Benchmark runners
 # =====================================================================
 def _mean_pmf_dict(pmf_list: list[dict], T: int, has_ts: bool) -> dict:
-    keys = ["DP", "SFM01", "SFM1", "FMELBO", "FMELBO_qK", "MFM", "MFM_qK"]
+    keys = [
+        "DP", "SFM01", "SFM1", "FMELBO", "FMELBO_qK",
+        "MFM", "MFM_qK", "MFM_tied", "MFM_tied_qK", "MFM_untied", "MFM_untied_qK",
+    ]
     if has_ts:
         keys.extend(["TS", "TS_pK"])
     out = {}
@@ -665,144 +743,166 @@ def run_sim4_benchmark(args, rscript_exe, out_dir: Path) -> dict:
     summary_N = int(args.sim4_summary_N)
     all_Ns = list(dict.fromkeys(N_grid + post_Ns + [summary_N]))
 
+    both_mfm = bool(getattr(args, "both_mfm_variants", False) or getattr(args, "mfm_ablation", False))
+    run_baselines = not bool(getattr(args, "mfm_ablation", False))
     r_work = out_dir / "r_work"
-    r_work.mkdir(parents=True, exist_ok=True)
+    ts_trials = 0 if (args.skip_ts or not run_baselines) else (args.trials if args.ts_trials is None else args.ts_trials)
+    has_ts = ts_trials > 0 and rscript_exe is not None
+    if has_ts:
+        r_work.mkdir(parents=True, exist_ok=True)
+    rscript_str = str(rscript_exe) if has_ts else ""
+
     cfg = dict(
         dataset=args.sim4_dataset, N_grid=N_grid, posterior_N_list=post_Ns,
         summary_N=summary_N, p=args.sim4_p, sep_scale=args.sim4_sep_scale,
         spacing=args.sim4_spacing,
         T=args.sim4_T, atom_class=args.sim4_atom_class, sF=args.sim4_sF,
-        mfm_variant=args.sim4_mfm_variant, sort_atoms=args.sort_atoms,
+        mfm_variant=args.sim4_mfm_variant, both_mfm_variants=both_mfm,
+        run_baselines=run_baselines, sort_atoms=args.sort_atoms,
         restarts=args.sim4_restarts, init=args.sim4_init, max_iter=args.cavi_max_iter,
-        tol=args.cavi_tol, n_mc_samples=args.n_mc_samples,
+        tol=args.cavi_tol, qk_warmup=args.cavi_qk_warmup, n_mc_samples=args.n_mc_samples,
         ts_nsim=args.ts_nsim, burnin_frac=args.burnin_frac, ts_trunc=args.ts_trunc, k0=15,
-        run_fmelbo=not args.skip_fmelbo,
+        run_fmelbo=(not args.skip_fmelbo) and run_baselines,
         data_seed=12345, seed=args.seed, fix_data=args.fix_data,
         r_work_dir=str(r_work),
     )
-
-    ts_trials = 0 if args.skip_ts else (args.trials if args.ts_trials is None else args.ts_trials)
-    has_ts = ts_trials > 0 and rscript_exe is not None
-    rscript_str = str(rscript_exe) if has_ts else ""
 
     tasks = [(N, tr, tr < ts_trials and has_ts, rscript_str, cfg)
              for N in all_Ns for tr in range(args.trials)]
 
     K_disp = 8 if args.sim4_dataset == "hetero8" else 4
-    print(f"\n[1/3] Simulated ({args.sim4_dataset}, K_true={K_disp}, p={cfg['p']}, N={all_Ns}, "
-          f"atom={cfg['atom_class']}, sF={cfg['sF']}, T={cfg['T']}, {cfg['mfm_variant']}, "
+    var_disp = "tied+untied" if both_mfm else cfg["mfm_variant"]
+    mode_disp = " [MFM ablation]" if not run_baselines else ""
+    print(f"\n[1/4] Simulated ({args.sim4_dataset}, K_true={K_disp}, p={cfg['p']}, N={all_Ns}, "
+          f"atom={cfg['atom_class']}, sF={cfg['sF']}, T={cfg['T']}, {var_disp}{mode_disp}, "
           f"trials={args.trials}, ts_trials={ts_trials if has_ts else 0}, workers={args.workers}) ...", flush=True)
 
     rows_by_N = {N: [] for N in all_Ns}
     pmfs_by_N = {N: [] for N in all_Ns}
+    elbos_by_N = {N: [] for N in all_Ns}
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
         futs = [ex.submit(_sim4_one_task, t) for t in tasks]
         for fut in as_completed(futs):
-            row, pmf = fut.result()
+            row, pmf, ehs = fut.result()
             N = int(row["N"])
             rows_by_N[N].append(row)
             pmfs_by_N[N].append(pmf)
-            ts_s = f" | TS K+={row['TS_Kplus']:.2f} ARI={row['TS_ARI']:.3f}" if "TS_Kplus" in row else ""
+            elbos_by_N[N].append((int(row["trial"]), ehs))
             print(f"  N={N:3d} trial {row['trial']:2d}/{args.trials} ({row['wall_s']:.1f}s): "
-                  f"MFM K+={row['MFM_Kplus']:.2f} ARI={row['MFM_ARI']:.3f} | "
-                  f"DP K+={row['DP_Kplus']:.2f} ARI={row['DP_ARI']:.3f} | "
-                  f"SFM(.01) K+={row['SFM01_Kplus']:.2f} | "
-                  f"SFM(1) K+={row['SFM1_Kplus']:.2f}{ts_s}", flush=True)
+                  f"{_format_cavi_progress_line(row)}", flush=True)
 
     all_rows = []
     mean_pmfs = {}
+    elbo_histories = {}
     for N in all_Ns:
         rows_by_N[N].sort(key=lambda r: r["trial"])
         all_rows.extend(rows_by_N[N])
         mean_pmfs[str(N)] = _mean_pmf_dict(pmfs_by_N[N], cfg["T"], has_ts=has_ts)
+        elbos_by_N[N].sort(key=lambda item: item[0])
+        elbo_histories[str(N)] = [eh for _, eh in elbos_by_N[N]]
 
-    return dict(config=cfg, has_ts=has_ts, rows=all_rows, mean_pmfs=mean_pmfs)
+    return dict(config=cfg, has_ts=has_ts, rows=all_rows, mean_pmfs=mean_pmfs, elbo_histories=elbo_histories)
 
 
 def run_thyroid_benchmark(args, rscript_exe, out_dir: Path) -> dict:
+    both_mfm = bool(getattr(args, "both_mfm_variants", False) or getattr(args, "mfm_ablation", False))
+    run_baselines = not bool(getattr(args, "mfm_ablation", False))
     r_work = out_dir / "r_work"
-    r_work.mkdir(parents=True, exist_ok=True)
+    ts_trials = 0 if (args.skip_ts or not run_baselines) else (args.trials if args.ts_trials is None else args.ts_trials)
+    has_ts = ts_trials > 0 and rscript_exe is not None
+    if has_ts:
+        r_work.mkdir(parents=True, exist_ok=True)
     data_cache_dir = out_dir / "raw_data"
     data_cache_dir.mkdir(parents=True, exist_ok=True)
 
     cfg = dict(
         T=args.thyroid_T, atom_class=args.thyroid_atom_class, sF=args.thyroid_sF,
-        mfm_variant=args.thyroid_mfm_variant, init=args.thyroid_init,
+        mfm_variant=args.thyroid_mfm_variant, both_mfm_variants=both_mfm,
+        run_baselines=run_baselines, init=args.thyroid_init,
         sort_atoms=args.sort_atoms, restarts=args.thyroid_restarts,
-        max_iter=args.cavi_max_iter, tol=args.cavi_tol, n_mc_samples=args.n_mc_samples,
+        max_iter=args.cavi_max_iter, tol=args.cavi_tol, qk_warmup=args.cavi_qk_warmup, n_mc_samples=args.n_mc_samples,
         thyroid_prior=args.thyroid_prior, cv_folds=args.cv_folds,
         ts_nsim=args.ts_nsim, burnin_frac=args.burnin_frac, ts_trunc=args.ts_trunc,
-        run_fmelbo=not args.skip_fmelbo,
+        run_fmelbo=(not args.skip_fmelbo) and run_baselines,
         seed=args.seed, r_work_dir=str(r_work), data_cache_dir=str(data_cache_dir),
     )
-    ts_trials = 0 if args.skip_ts else (args.trials if args.ts_trials is None else args.ts_trials)
-    has_ts = ts_trials > 0 and rscript_exe is not None
     rscript_str = str(rscript_exe) if (rscript_exe is not None) else ""
 
     # Pre-cache thyroid.csv once before launching parallel workers
     load_thyroid_data(rscript_exe, data_cache_dir)
 
     tasks = [(tr, tr < ts_trials and has_ts, rscript_str, cfg) for tr in range(args.trials)]
-    print(f"\n[2/3] Thyroid (K_true=3, atom={cfg['atom_class']}, sF={cfg['sF']}, T={cfg['T']}, "
-          f"init={cfg['init']}, restarts={cfg['restarts']}, "
+    var_disp = "tied+untied" if both_mfm else cfg["mfm_variant"]
+    mode_disp = " [MFM ablation]" if not run_baselines else ""
+    print(f"\n[2/4] Thyroid (K_true=3, atom={cfg['atom_class']}, sF={cfg['sF']}, T={cfg['T']}, "
+          f"{var_disp}{mode_disp}, init={cfg['init']}, restarts={cfg['restarts']}, "
           f"trials={args.trials}, ts_trials={ts_trials if has_ts else 0}, workers={args.workers}) ...", flush=True)
 
-    rows, pmf_list = [], []
+    rows, pmf_list, elbo_items = [], [], []
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
         futs = [ex.submit(_thyroid_one_trial, t) for t in tasks]
         for fut in as_completed(futs):
-            row, pmf = fut.result()
+            row, pmf, ehs = fut.result()
             rows.append(row)
             pmf_list.append(pmf)
-            ts_s = f" | TS K+={row['TS_Kplus']:.2f} ARI={row['TS_ARI']:.3f}" if "TS_Kplus" in row else ""
+            elbo_items.append((int(row["trial"]), ehs))
             print(f"  trial {row['trial']:2d}/{args.trials} ({row['wall_s']:.1f}s): "
-                  f"MFM K+={row['MFM_Kplus']:.2f} ARI={row['MFM_ARI']:.3f} | "
-                  f"DP K+={row['DP_Kplus']:.2f} ARI={row['DP_ARI']:.3f} | "
-                  f"SFM(.01) K+={row['SFM01_Kplus']:.2f} | SFM(1) K+={row['SFM1_Kplus']:.2f}{ts_s}", flush=True)
+                  f"{_format_cavi_progress_line(row)}", flush=True)
     rows.sort(key=lambda r: r["trial"])
-    return dict(config=cfg, has_ts=has_ts, rows=rows, mean_pmf=_mean_pmf_dict(pmf_list, cfg["T"], has_ts=has_ts))
+    elbo_items.sort(key=lambda item: item[0])
+    return dict(
+        config=cfg, has_ts=has_ts, rows=rows,
+        mean_pmf=_mean_pmf_dict(pmf_list, cfg["T"], has_ts=has_ts),
+        elbo_histories=[eh for _, eh in elbo_items],
+    )
 
 
 def run_fear_benchmark(args, rscript_exe, out_dir: Path) -> dict:
+    both_mfm = bool(getattr(args, "both_mfm_variants", False) or getattr(args, "mfm_ablation", False))
+    run_baselines = not bool(getattr(args, "mfm_ablation", False))
     r_work = out_dir / "r_work"
-    r_work.mkdir(parents=True, exist_ok=True)
+    ts_trials = 0 if (args.skip_ts or not run_baselines) else (args.trials if args.ts_trials is None else args.ts_trials)
+    has_ts = ts_trials > 0 and rscript_exe is not None
+    if has_ts:
+        r_work.mkdir(parents=True, exist_ok=True)
     data_cache_dir = out_dir / "raw_data"
     data_cache_dir.mkdir(parents=True, exist_ok=True)
 
     cfg = dict(
-        T=args.fear_T, a_dir0=args.fear_a_dir0, init=args.fear_init, sort_atoms=args.sort_atoms,
+        T=args.fear_T, a_dir0=args.fear_a_dir0,
+        mfm_variant=args.fear_mfm_variant, both_mfm_variants=both_mfm,
+        run_baselines=run_baselines, init=args.fear_init, sort_atoms=args.sort_atoms,
         restarts=args.fear_restarts, max_iter=args.cavi_max_iter, tol=args.cavi_tol,
-        n_mc_samples=args.n_mc_samples, cv_folds=args.cv_folds, lca_thin=args.lca_thin,
+        qk_warmup=args.cavi_qk_warmup, n_mc_samples=args.n_mc_samples, cv_folds=args.cv_folds, lca_thin=args.lca_thin,
         ts_nsim=args.ts_nsim, burnin_frac=args.burnin_frac, ts_trunc=args.ts_trunc,
-        run_fmelbo=not args.skip_fmelbo,
+        run_fmelbo=(not args.skip_fmelbo) and run_baselines,
         seed=args.seed, r_work_dir=str(r_work), data_cache_dir=str(data_cache_dir),
     )
-    ts_trials = 0 if args.skip_ts else (args.trials if args.ts_trials is None else args.ts_trials)
-    has_ts = ts_trials > 0 and rscript_exe is not None
     rscript_str = str(rscript_exe) if has_ts else ""
 
     tasks = [(tr, tr < ts_trials and has_ts, rscript_str, cfg) for tr in range(args.trials)]
-    print(f"\n[3/3] Fear LCA (K_true=2, T={cfg['T']}, a_dir0={cfg['a_dir0']}, init={cfg['init']}, "
-          f"restarts={cfg['restarts']}, trials={args.trials}, "
+    var_disp = "tied+untied" if both_mfm else cfg["mfm_variant"]
+    mode_disp = " [MFM ablation]" if not run_baselines else ""
+    print(f"\n[3/4] Fear LCA (K_true=2, T={cfg['T']}, a_dir0={cfg['a_dir0']}, {var_disp}{mode_disp}, "
+          f"init={cfg['init']}, restarts={cfg['restarts']}, trials={args.trials}, "
           f"ts_trials={ts_trials if has_ts else 0}, workers={args.workers}) ...", flush=True)
 
-    rows, pmf_list, prof_list = [], [], []
+    rows, pmf_list, prof_list, elbo_items = [], [], [], []
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
         futs = [ex.submit(_fear_one_trial, t) for t in tasks]
         for fut in as_completed(futs):
-            row, pmf, prof = fut.result()
+            row, pmf, prof, ehs = fut.result()
             rows.append(row)
             pmf_list.append(pmf)
             prof_list.append(prof)
-            ts_s = f" | TS K+={row['TS_Kplus']:.2f}" if "TS_Kplus" in row else ""
+            elbo_items.append((int(row["trial"]), ehs))
             print(f"  trial {row['trial']:2d}/{args.trials} ({row['wall_s']:.1f}s): "
-                  f"MFM K+={row['MFM_Kplus']:.2f} MAE={row['MFM_stern_mae']:.3f} | "
-                  f"DP K+={row['DP_Kplus']:.2f} | SFM(.01) K+={row['SFM01_Kplus']:.2f} | "
-                  f"SFM(1) K+={row['SFM1_Kplus']:.2f}{ts_s}", flush=True)
+                  f"{_format_cavi_progress_line(row)}", flush=True)
     rows.sort(key=lambda r: r["trial"])
+    elbo_items.sort(key=lambda item: item[0])
 
     mean_profiles = {}
-    for mkey in ("DP", "SFM01", "SFM1", "MFM", "TS"):
+    for mkey in ("DP", "SFM01", "SFM1", "MFM", "MFM_tied", "MFM_untied", "TS"):
         pis = [np.asarray(p[mkey]["pi"], dtype=float) for p in prof_list if mkey in p]
         etas = [np.asarray(p[mkey]["eta"], dtype=float) for p in prof_list if mkey in p]
         if pis:
@@ -815,10 +915,13 @@ def run_fear_benchmark(args, rscript_exe, out_dir: Path) -> dict:
         config=cfg, has_ts=has_ts, rows=rows,
         mean_pmf=_mean_pmf_dict(pmf_list, cfg["T"], has_ts=has_ts),
         mean_profiles=mean_profiles,
+        elbo_histories=[eh for _, eh in elbo_items],
     )
 
 
 def run_soil_benchmark(args, out_dir: Path) -> dict:
+    both_mfm = bool(getattr(args, "both_mfm_variants", False) or getattr(args, "mfm_ablation", False))
+    run_baselines = not bool(getattr(args, "mfm_ablation", False))
     cfg = dict(
         T=args.soil_T,
         atom_class=args.soil_atom_class,
@@ -826,39 +929,44 @@ def run_soil_benchmark(args, out_dir: Path) -> dict:
         sF=args.soil_sF,
         transform=args.soil_transform,
         mfm_variant=args.soil_mfm_variant,
+        both_mfm_variants=both_mfm,
+        run_baselines=run_baselines,
         init=args.soil_init,
         sort_atoms=args.sort_atoms,
         restarts=args.soil_restarts,
         max_iter=args.soil_max_iter,
         tol=args.soil_tol,
+        qk_warmup=args.cavi_qk_warmup,
         n_mc_samples=args.n_mc_samples,
-        run_fmelbo=not args.skip_fmelbo,
+        run_fmelbo=(not args.skip_fmelbo) and run_baselines,
         seed=args.seed,
     )
     # Preload dataset once before spawning worker processes
     load_soil_split(cfg["transform"])
     tasks = [(tr, cfg) for tr in range(args.trials)]
     df_str = f", df={cfg['df']:g}" if cfg["atom_class"] == "studentt_indep" else ""
+    var_disp = "tied+untied" if both_mfm else cfg["mfm_variant"]
+    mode_disp = " [MFM ablation]" if not run_baselines else ""
     print(f"\n[4/4] Soil (K_true=6, center4_{cfg['transform']}, atom={cfg['atom_class']}{df_str}, "
-          f"sF={cfg['sF']:g}, T={cfg['T']}, {cfg['mfm_variant']}, init={cfg['init']}, "
+          f"sF={cfg['sF']:g}, T={cfg['T']}, {var_disp}{mode_disp}, init={cfg['init']}, "
           f"restarts={cfg['restarts']}, trials={args.trials}, workers={args.workers}) ...", flush=True)
 
-    rows, pmf_list = [], []
+    rows, pmf_list, elbo_items = [], [], []
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
         futs = [ex.submit(_soil_one_trial, t) for t in tasks]
         for fut in as_completed(futs):
-            row, pmf = fut.result()
+            row, pmf, ehs = fut.result()
             rows.append(row)
             pmf_list.append(pmf)
-            fm_s = f" | FMELBO K+={row['FMELBO_Kplus']:.2f}" if "FMELBO_Kplus" in row else ""
+            elbo_items.append((int(row["trial"]), ehs))
             print(f"  trial {row['trial']:2d}/{args.trials} ({row['wall_s']:.1f}s): "
-                  f"MFM K+={row['MFM_Kplus']:.2f} ARI={row['MFM_ARI']:.3f} (held={row['MFM_ARI_heldout']:.3f}) | "
-                  f"DP K+={row['DP_Kplus']:.2f} ARI={row['DP_ARI']:.3f} | "
-                  f"SFM(.01) K+={row['SFM01_Kplus']:.2f} | SFM(1) K+={row['SFM1_Kplus']:.2f}{fm_s}", flush=True)
+                  f"{_format_cavi_progress_line(row, ari_method='MFM')}", flush=True)
     rows.sort(key=lambda r: r["trial"])
+    elbo_items.sort(key=lambda item: item[0])
     return dict(
         config=cfg, has_ts=False, rows=rows,
         mean_pmf=_mean_pmf_dict(pmf_list, cfg["T"], has_ts=False),
+        elbo_histories=[eh for _, eh in elbo_items],
     )
 
 
@@ -888,8 +996,13 @@ def parse_args():
                     help="Skip the FM-ELBO (k=1..T) model-selection sweep")
     ap.add_argument("--workers", type=int, default=6,
                     help="Parallel worker processes across trials (default: 6)")
-    ap.add_argument("--out-dir", default=str(OUTPUTS_DIR / "cavi_benchmarks"),
-                    help="Output directory for Data/*.dat, Data/*.csv, and *.tex figures")
+    ap.add_argument("--both-mfm-variants", action="store_true",
+                    help="Run both tied (shared-Dirichlet) and untied (separate-Dirichlet) MFM variants alongside all methods")
+    ap.add_argument("--mfm-ablation", action="store_true",
+                    help="Run ONLY tied and untied MFM variants as an ablation and save output to the ablation directory")
+    ap.add_argument("--out-dir", default=None,
+                    help="Output directory for Data/*.dat, Data/*.csv, and *.tex figures "
+                         "(default: outputs/cavi_benchmarks, or outputs/ablations/cavi_tied_vs_untied with --mfm-ablation)")
     ap.add_argument("--regen-latex", action="store_true",
                     help="Regenerate .dat/.csv/.tex from existing all_cavi_results.json without refitting")
 
@@ -921,6 +1034,7 @@ def parse_args():
     # Fear LCA options (winning default: a_dir0=1.0, T=20, untied, random, restarts=3)
     ap.add_argument("--fear-T", type=int, default=20)
     ap.add_argument("--fear-a-dir0", type=float, default=1.0)
+    ap.add_argument("--fear-mfm-variant", choices=["untied", "tied"], default="untied")
     ap.add_argument("--fear-init", default="random", choices=list(CAVI_INIT_CHOICES))
     ap.add_argument("--fear-restarts", type=int, default=3)
 
@@ -946,6 +1060,8 @@ def parse_args():
     ap.set_defaults(sort_atoms=True)
     ap.add_argument("--cavi-max-iter", type=int, default=500)
     ap.add_argument("--cavi-tol", type=float, default=1e-6)
+    ap.add_argument("--cavi-qk-warmup", type=int, default=0,
+                    help="q(K) warmup iterations for tied and untied MFM-CAVI (default: 0)")
     ap.add_argument("--n-mc-samples", type=int, default=10000)
     ap.add_argument("--ts-nsim", type=int, default=15000)
     ap.add_argument("--burnin-frac", type=float, default=0.2)
@@ -958,7 +1074,14 @@ def parse_args():
 
 def main():
     args = parse_args()
-    out_dir = Path(args.out_dir)
+    if args.out_dir is None:
+        out_dir = (
+            OUTPUTS_DIR / "ablations" / "cavi_tied_vs_untied"
+            if args.mfm_ablation
+            else OUTPUTS_DIR / "cavi_benchmarks"
+        )
+    else:
+        out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     json_path = out_dir / "all_cavi_results.json"
 
@@ -968,7 +1091,7 @@ def main():
 
     if not args.regen_latex:
         t_start = time.perf_counter()
-        ts_needed = (not args.skip_ts) and (args.ts_trials is None or args.ts_trials > 0)
+        ts_needed = (not args.skip_ts) and (not args.mfm_ablation) and (args.ts_trials is None or args.ts_trials > 0)
         rscript_exe = find_rscript(args.rscript) if ts_needed else None
         if rscript_exe is not None:
             print(f"Using Rscript: {rscript_exe}", flush=True)
@@ -995,7 +1118,7 @@ def main():
         df_sum = pd.read_csv(sum_csv)
         for _, r in df_sum.iterrows():
             parts = [f"{r['benchmark']:<10} (K={int(r['K_true']):2d})"]
-            for m in ("MFM", "DP", "SFM01", "SFM1", "FMELBO", "TS"):
+            for m in ("MFM", "MFM_tied", "MFM_untied", "DP", "SFM01", "SFM1", "FMELBO", "TS"):
                 if f"{m}_Kplus" in r and pd.notna(r[f"{m}_Kplus"]):
                     ari_s = f" ARI={r[f'{m}_ARI']:.3f}" if pd.notna(r.get(f"{m}_ARI")) else ""
                     parts.append(f"{m} {r[f'{m}_Kplus']:4.2f}±{r[f'{m}_Kplus_sd']:.2f}{ari_s}")
