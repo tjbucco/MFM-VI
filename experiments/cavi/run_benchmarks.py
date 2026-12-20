@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.stats import multivariate_normal
 from sklearn.metrics import (
     adjusted_mutual_info_score,
     adjusted_rand_score,
@@ -616,7 +617,7 @@ def _soil_one_trial(args_tuple):
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     os.environ["MKL_NUM_THREADS"] = "1"
     os.environ["LOKY_MAX_CPU_COUNT"] = "6"
-    tr, cfg = args_tuple
+    tr, run_ts, rscript_str, cfg = args_tuple
     t0 = time.perf_counter()
 
     trial_seed = cfg["seed"] + tr
@@ -714,6 +715,52 @@ def _soil_one_trial(args_tuple):
         _best_mk = _cands[int(np.argmax(_lpost))]
         _record("FMELBO", _best_mk, _t_fmelbo, row, pmfs)
         pmfs["FMELBO_qK"] = np.exp(_lpost - _lse(_lpost)).tolist()
+
+    # Optional R Telescoping Sampler (supported when soil atom_class == "indep")
+    if run_ts and rscript_str and cfg["atom_class"] == "indep":
+        ts_res = run_r_gaussian_ts(
+            Y_tr=Y_fit,
+            Y_te=Y_held,
+            rscript_exe=Path(rscript_str),
+            work_dir=Path(cfg["r_work_dir"]),
+            tag=f"soil_t{tr + 1}",
+            n_sim=cfg["ts_nsim"],
+            burnin_frac=cfg["burnin_frac"],
+            ts_trunc=cfg["ts_trunc"],
+            k0=cfg["k0"],
+            seed=trial_seed,
+            keep_files=False,
+            sF=float(cfg["sF"]),
+            init_kmeans_means=True,
+        )
+        z_fit_ts = np.asarray(ts_res["assignments"], dtype=int).ravel()
+        mu_ts = ts_res["mu_mean"]
+        sig_ts = ts_res["sig_mean"]
+        eta_ts = np.maximum(ts_res["eta_mean"], 1e-12)
+        eta_ts = eta_ts / eta_ts.sum()
+        K_occ = mu_ts.shape[0]
+        p_dim = Y_held.shape[1]
+        lp = np.empty((len(Y_held), K_occ), dtype=float)
+        for k_i in range(K_occ):
+            sig_k = 0.5 * (sig_ts[k_i] + sig_ts[k_i].T) + 1e-8 * np.eye(p_dim)
+            lp[:, k_i] = np.log(eta_ts[k_i]) + multivariate_normal.logpdf(
+                Y_held, mean=mu_ts[k_i], cov=sig_k
+            )
+        z_held_ts = np.argmax(lp, axis=1)
+        ekp_ts = float(ts_res["E_K_plus"])
+        mode_ts = int(ts_res["K_plus_mode"])
+        row["TS_Kplus"] = ekp_ts
+        row["TS_mode"] = mode_ts
+        row["TS_exact"] = int(mode_ts == K_true)
+        row["TS_ARI"] = float(adjusted_rand_score(y_fit, z_fit_ts))
+        row["TS_AMI"] = float(adjusted_mutual_info_score(y_fit, z_fit_ts))
+        row["TS_NMI"] = float(normalized_mutual_info_score(y_fit, z_fit_ts))
+        row["TS_pll"] = float(ts_res["pred_log_lik"])
+        row["TS_ARI_heldout"] = float(adjusted_rand_score(y_held, z_held_ts))
+        row["TS_NMI_heldout"] = float(normalized_mutual_info_score(y_held, z_held_ts))
+        row["TS_time"] = float(ts_res["elapsed_sec"])
+        pmfs["TS"] = _pad_pmf(ts_res["p_Kplus"], T).tolist()
+        pmfs["TS_pK"] = _pad_pmf(ts_res["p_K"], T).tolist()
 
     row["wall_s"] = time.perf_counter() - t0
     return row, pmfs, elbo_histories
@@ -919,9 +966,21 @@ def run_fear_benchmark(args, rscript_exe, out_dir: Path) -> dict:
     )
 
 
-def run_soil_benchmark(args, out_dir: Path) -> dict:
+def run_soil_benchmark(args, rscript_exe, out_dir: Path) -> dict:
     both_mfm = bool(getattr(args, "both_mfm_variants", False) or getattr(args, "mfm_ablation", False))
     run_baselines = not bool(getattr(args, "mfm_ablation", False))
+    r_work = out_dir / "r_work"
+    soil_ts_eligible = (args.soil_atom_class == "indep")
+    ts_trials = (
+        0
+        if (args.skip_ts or not run_baselines or not soil_ts_eligible)
+        else (args.trials if args.ts_trials is None else args.ts_trials)
+    )
+    has_ts = ts_trials > 0 and rscript_exe is not None
+    if has_ts:
+        r_work.mkdir(parents=True, exist_ok=True)
+    rscript_str = str(rscript_exe) if has_ts else ""
+
     cfg = dict(
         T=args.soil_T,
         atom_class=args.soil_atom_class,
@@ -938,18 +997,23 @@ def run_soil_benchmark(args, out_dir: Path) -> dict:
         tol=args.soil_tol,
         qk_warmup=args.cavi_qk_warmup,
         n_mc_samples=args.n_mc_samples,
+        ts_nsim=args.ts_nsim,
+        burnin_frac=args.burnin_frac,
+        ts_trunc=args.ts_trunc,
+        k0=15,
         run_fmelbo=(not args.skip_fmelbo) and run_baselines,
         seed=args.seed,
+        r_work_dir=str(r_work),
     )
     # Preload dataset once before spawning worker processes
     load_soil_split(cfg["transform"])
-    tasks = [(tr, cfg) for tr in range(args.trials)]
+    tasks = [(tr, tr < ts_trials and has_ts, rscript_str, cfg) for tr in range(args.trials)]
     df_str = f", df={cfg['df']:g}" if cfg["atom_class"] == "studentt_indep" else ""
     var_disp = "tied+untied" if both_mfm else cfg["mfm_variant"]
     mode_disp = " [MFM ablation]" if not run_baselines else ""
     print(f"\n[4/4] Soil (K_true=6, center4_{cfg['transform']}, atom={cfg['atom_class']}{df_str}, "
           f"sF={cfg['sF']:g}, T={cfg['T']}, {var_disp}{mode_disp}, init={cfg['init']}, "
-          f"restarts={cfg['restarts']}, trials={args.trials}, workers={args.workers}) ...", flush=True)
+          f"restarts={cfg['restarts']}, trials={args.trials}, ts_trials={ts_trials if has_ts else 0}, workers={args.workers}) ...", flush=True)
 
     rows, pmf_list, elbo_items = [], [], []
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
@@ -964,8 +1028,8 @@ def run_soil_benchmark(args, out_dir: Path) -> dict:
     rows.sort(key=lambda r: r["trial"])
     elbo_items.sort(key=lambda item: item[0])
     return dict(
-        config=cfg, has_ts=False, rows=rows,
-        mean_pmf=_mean_pmf_dict(pmf_list, cfg["T"], has_ts=False),
+        config=cfg, has_ts=has_ts, rows=rows,
+        mean_pmf=_mean_pmf_dict(pmf_list, cfg["T"], has_ts=has_ts),
         elbo_histories=[eh for _, eh in elbo_items],
     )
 
@@ -994,8 +1058,8 @@ def parse_args():
                     help="Skip the R Telescoping Sampler (CAVI-only run without Rscript)")
     ap.add_argument("--skip-fmelbo", action="store_true",
                     help="Skip the FM-ELBO (k=1..T) model-selection sweep")
-    ap.add_argument("--workers", type=int, default=6,
-                    help="Parallel worker processes across trials (default: 6)")
+    ap.add_argument("--workers", type=int, default=5,
+                    help="Parallel worker processes across trials (default: 5)")
     ap.add_argument("--both-mfm-variants", action="store_true",
                     help="Run both tied (shared-Dirichlet) and untied (separate-Dirichlet) MFM variants alongside all methods")
     ap.add_argument("--mfm-ablation", action="store_true",
@@ -1040,7 +1104,8 @@ def parse_args():
 
     # Soil options (winning default: center4_std, independent Student-t df=6, sF=6, T=20, untied, random, restarts=15)
     ap.add_argument("--soil-T", type=int, default=20)
-    ap.add_argument("--soil-atom-class", choices=["studentt_indep", "indep"], default="studentt_indep")
+    ap.add_argument("--soil-atom-class", choices=["studentt_indep", "indep"], default="studentt_indep",
+                    help="Atom family for Soil (R Telescoping Sampler is supported when set to indep)")
     ap.add_argument("--soil-df", type=float, default=6.0)
     ap.add_argument("--soil-sF", type=float, default=6.0)
     ap.add_argument("--soil-transform", choices=["std", "yj"], default="std")
@@ -1091,7 +1156,16 @@ def main():
 
     if not args.regen_latex:
         t_start = time.perf_counter()
-        ts_needed = (not args.skip_ts) and (not args.mfm_ablation) and (args.ts_trials is None or args.ts_trials > 0)
+        has_ts_eligible_bench = any(
+            (b != "soil") or (args.soil_atom_class == "indep")
+            for b in args.benchmarks
+        )
+        ts_needed = (
+            (not args.skip_ts)
+            and (not args.mfm_ablation)
+            and has_ts_eligible_bench
+            and (args.ts_trials is None or args.ts_trials > 0)
+        )
         rscript_exe = find_rscript(args.rscript) if ts_needed else None
         if rscript_exe is not None:
             print(f"Using Rscript: {rscript_exe}", flush=True)
@@ -1103,7 +1177,7 @@ def main():
         if "fear" in args.benchmarks:
             archive["fear"] = run_fear_benchmark(args, rscript_exe, out_dir)
         if "soil" in args.benchmarks:
-            archive["soil"] = run_soil_benchmark(args, out_dir)
+            archive["soil"] = run_soil_benchmark(args, rscript_exe, out_dir)
 
         json_path.write_text(json.dumps(archive, indent=2), encoding="utf-8")
         print(f"\nSaved raw archive to {json_path} (total {time.perf_counter() - t_start:.1f}s)", flush=True)

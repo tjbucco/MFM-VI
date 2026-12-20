@@ -72,7 +72,8 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 import time
 import numpy as np
 import scipy.sparse as sp
-from scipy.special import psi, gammaln, logsumexp, xlogy
+from scipy.optimize import minimize
+from scipy.special import psi, gammaln, logsumexp, xlogy, polygamma
 from scipy.stats import betanbinom
 
 from dynmfm_vi.init_utils import multiscale_k_schedule
@@ -515,7 +516,7 @@ class _TiedMFMCore:
             prune_after=None, prune_every=0, prune_margin=5,
             prune_pi_after=None, prune_pi_every=0, prune_pi_tol=1e-3,
             qk_warmup=3, qk_warmup_mode="uniform",
-            sort_every=1, sort_after=None, sort_until=None,
+            sort_every=1, sort_after=None, sort_until=25,
             shared_elbo_idx=True, use_k_schedule=False,
             verbose=False, callback=None, callback_every=0, batch_order=None):
         """Pruning schedule is in iterations; express it in epochs from the
@@ -712,10 +713,76 @@ class _CAVITiedMFMCore(_TiedMFMCore):
             self.log_pi = new
         self.pi = np.exp(self.log_pi)
 
-    def _cavi_iteration(self, damping=1.0, update_qK=True, qk_temp=1.0, do_sort=None):
+    def _shared_dir_J_and_grad_u(self, u, P, Q, N_prime, N_tot, active_idx):
+        """Evaluate J(a) and dJ/du (u = log a) on active indices in O(T) time."""
+        a = self.a.copy()
+        a_act = np.exp(np.clip(u, -30.0, 30.0))
+        a[active_idx] = a_act
+        A = np.cumsum(a)
+        pi = self.pi
+        ab = self.alpha_bar
+        psi_a = psi(a)
+        psi_A = psi(A)
+        J = (
+            np.sum(P * gammaln(a) + (ab * Q + N_prime - P * a) * psi_a)
+            - np.sum(pi * (gammaln(A) + (ab + N_tot - A) * psi_A))
+        )
+        pg1_a = polygamma(1, a)
+        pg1_A = polygamma(1, A)
+        tail = np.cumsum((pi * (ab + N_tot - A) * pg1_A)[::-1])[::-1]
+        dJ_da = (ab * Q + N_prime - P * a) * pg1_a - tail
+        dJ_du = a_act * dJ_da[active_idx]
+        return float(J), dJ_du
+
+    def _solve_monotonic_a(self, N_prime, max_lbfgs_iter=5):
+        """Monotonic O(T) solver for shared Dirichlet parameter a (Appendix D.1)."""
+        pi = self.pi
+        P = np.cumsum(pi[::-1])[::-1]
+        Q = np.cumsum((pi / self.kappas)[::-1])[::-1]
+        active_idx = np.flatnonzero(P > 1e-15)
+        a_cf = self._prior_a() + N_prime
+        if active_idx.size == 0:
+            return a_cf
+        N_tot = float(np.sum(N_prime))
+
+        u_prev = np.log(np.maximum(self.a[active_idx], 1e-12))
+        u_cf = np.log(np.maximum(a_cf[active_idx], 1e-12))
+        J_prev, _ = self._shared_dir_J_and_grad_u(u_prev, P, Q, N_prime, N_tot, active_idx)
+        J_cf, _ = self._shared_dir_J_and_grad_u(u_cf, P, Q, N_prime, N_tot, active_idx)
+
+        if np.isfinite(J_cf) and J_cf >= J_prev:
+            u0, J0 = u_cf, J_cf
+        else:
+            u0, J0 = u_prev, J_prev
+
+        def neg_obj(u):
+            val, grad = self._shared_dir_J_and_grad_u(u, P, Q, N_prime, N_tot, active_idx)
+            if not np.isfinite(val) or not np.all(np.isfinite(grad)):
+                return 1e300, np.zeros_like(u)
+            return -val, -grad
+
+        bounds = [(-20.0, 25.0)] * int(active_idx.size)
+        res = minimize(
+            neg_obj, u0, method="L-BFGS-B", jac=True,
+            bounds=bounds, options={"maxiter": int(max_lbfgs_iter)},
+        )
+        u_opt = np.asarray(res.x, dtype=float)
+        J_opt, _ = self._shared_dir_J_and_grad_u(u_opt, P, Q, N_prime, N_tot, active_idx)
+        if np.isfinite(J_opt) and J_opt >= J0:
+            u_best = u_opt
+        else:
+            u_best = u0
+
+        a_out = a_cf.copy()
+        a_out[active_idx] = np.exp(np.clip(u_best, -20.0, 25.0))
+        return a_out
+
+    def _cavi_iteration(self, damping=1.0, update_qK=True, qk_temp=1.0, do_sort=None, a_update="approx"):
         damping = float(damping)
         if not (0.0 < damping <= 1.0):
             raise ValueError("damping must satisfy 0 < damping <= 1.")
+        if a_update not in ("approx", "monotonic"):
+            raise ValueError(f"a_update must be 'approx' or 'monotonic', got {a_update!r}.")
 
         if getattr(self, "_cavi_cache", None) is None:
             self._init_local_cache()
@@ -728,7 +795,11 @@ class _CAVITiedMFMCore(_TiedMFMCore):
         self._update_atom_hyperprior(damping=damping)
 
         # Tied Dirichlet parameter update
-        a_check = self._prior_a() + w.sum(axis=0)
+        N_prime = w.sum(axis=0)
+        if a_update == "monotonic":
+            a_check = self._solve_monotonic_a(N_prime)
+        else:
+            a_check = self._prior_a() + N_prime
         if damping >= 1.0:
             self.a = a_check
         else:
@@ -783,9 +854,12 @@ class _CAVITiedMFMCore(_TiedMFMCore):
         callback=None,
         callback_every=0,
         tol_mode="abs",
+        a_update="approx",
     ):
         if tol_mode not in ("abs", "rel"):
             raise ValueError("tol_mode must be 'abs' or 'rel'.")
+        if a_update not in ("approx", "monotonic"):
+            raise ValueError(f"a_update must be 'approx' or 'monotonic', got {a_update!r}.")
         qk_warmup, qk_warmup_mode, sort_every, sort_after, sort_until_it = (
             self._validate_schedule_args(
                 qk_warmup, qk_warmup_mode, sort_every, sort_after, sort_until
@@ -846,7 +920,8 @@ class _CAVITiedMFMCore(_TiedMFMCore):
                 if qk_warmup > 0 and it == qk_warmup and can_sort:
                     do_sort = True
                 L, kp = self._cavi_iteration(
-                    damping=damping, update_qK=update_qK, qk_temp=qk_temp, do_sort=do_sort
+                    damping=damping, update_qK=update_qK, qk_temp=qk_temp,
+                    do_sort=do_sort, a_update=a_update,
                 )
                 if qk_warmup > 0 and it == qk_warmup:
                     if self._finish_qk_warmup_qK(qk_warmup_mode):

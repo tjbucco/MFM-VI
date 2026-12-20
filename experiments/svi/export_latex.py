@@ -14,7 +14,7 @@ from experiments.common.metrics import (
 )
 
 METHODS = ("MFM", "DP", "SFM01", "SFM1", "FMELBO")
-ALL_METHODS = ("MFM", "MFM_tied", "MFM_untied", "DP", "SFM01", "SFM1", "FMELBO")
+ALL_METHODS = ("MFM", "MFM_untied", "MFM_tied", "DP", "SFM01", "SFM1", "FMELBO")
 METHOD_SPECS = {
     "MFM": dict(
         legend=r"\textcolor{red}{\textbf{MFM-SVI (proposed)}}",
@@ -24,18 +24,18 @@ METHOD_SPECS = {
         trace_style="solid, mark=none, red, line width=1.1pt",
         bar_style="draw=red, fill=red!65, line width=0.8pt",
     ),
-    "MFM_tied": dict(
-        legend=r"\textcolor{red}{\textbf{MFM-SVI (tied)}}",
-        summary_legend=r"\textcolor{red}{\textbf{MFM-SVI (tied)}}",
-        post_legend=r"MFM-SVI (tied)",
+    "MFM_untied": dict(
+        legend=r"\textcolor{red}{\textbf{MFM-SVI}}",
+        summary_legend=r"\textcolor{red}{\textbf{MFM-SVI}}",
+        post_legend=r"MFM-SVI",
         line_style="solid, mark=*, mark size=1.6pt, red, line width=1.1pt, mark options={solid}",
         trace_style="solid, mark=none, red, line width=1.1pt",
         bar_style="draw=red, fill=red!65, line width=0.8pt",
     ),
-    "MFM_untied": dict(
-        legend=r"\textcolor{teal!85!black}{\textbf{MFM-SVI (untied)}}",
-        summary_legend=r"\textcolor{teal!85!black}{\textbf{MFM-SVI (untied)}}",
-        post_legend=r"MFM-SVI (untied)",
+    "MFM_tied": dict(
+        legend=r"\textcolor{teal!85!black}{\textbf{sMFM-SVI}}",
+        summary_legend=r"\textcolor{teal!85!black}{\textbf{sMFM-SVI}}",
+        post_legend=r"sMFM-SVI",
         line_style="dashed, mark=pentagon*, mark size=1.6pt, teal!85!black, line width=1.0pt, mark options={solid}",
         trace_style="dashed, mark=none, teal!85!black, line width=1.0pt",
         bar_style="draw=teal!85!black, fill=teal!45, line width=0.8pt",
@@ -62,8 +62,8 @@ METHOD_SPECS = {
         bar_style="draw=black!70, fill=black!25",
     ),
     "FMELBO": dict(
-        legend=r"FM-ELBO",
-        summary_legend=r"FM-ELBO",
+        legend=r"FM-ELBO-SVI",
+        summary_legend=r"FM-ELBO-SVI",
         line_style="solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={solid}",
         bar_style="draw=violet!85!black, fill=violet!40",
     ),
@@ -349,7 +349,7 @@ def export_all_artifacts(archive: dict, out_dir: Path, selected_benchmarks=None)
                     )
         mq = archive[bkey].get("mean_qK", {})
         mqp = archive[bkey].get("mean_qKp", {})
-        mfm_q_keys = [mk for mk in ("MFM", "MFM_tied", "MFM_untied") if mk in mq and mq[mk] is not None]
+        mfm_q_keys = [mk for mk in ("MFM", "MFM_untied", "MFM_tied") if mk in mq and mq[mk] is not None]
         if mfm_q_keys:
             T_b = len(mq[mfm_q_keys[0]])
             qk_cols = {"k": np.arange(1, T_b + 1)}
@@ -561,7 +561,7 @@ def _write_post_K_Kplus_MFM_tex(archive: dict, out_dir: Path, data_dir: Path,
     for bkey in exported_keys:
         entry = archive.get(bkey, {})
         mq = entry.get("mean_qK", {})
-        mfm_keys = [mk for mk in ("MFM", "MFM_tied", "MFM_untied") if mk in mq and mq[mk] is not None]
+        mfm_keys = [mk for mk in ("MFM", "MFM_untied", "MFM_tied") if mk in mq and mq[mk] is not None]
         if not mfm_keys:
             continue
         label, stem, k_true, _, _, _ = bench_specs[bkey]
@@ -627,8 +627,8 @@ def _write_post_K_Kplus_MFM_tex(archive: dict, out_dir: Path, data_dir: Path,
 
     bar_styles = {
         "MFM": "draw=red, fill=red!65, line width=0.65pt",
-        "MFM_tied": "draw=red, fill=red!65, line width=0.65pt",
-        "MFM_untied": "draw=teal!85!black, fill=teal!45, line width=0.65pt",
+        "MFM_untied": "draw=red, fill=red!65, line width=0.65pt",
+        "MFM_tied": "draw=teal!85!black, fill=teal!45, line width=0.65pt",
     }
 
     all_blocks = []

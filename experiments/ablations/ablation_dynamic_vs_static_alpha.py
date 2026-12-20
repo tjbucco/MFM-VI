@@ -578,7 +578,12 @@ def _run_cavi_job(args_tuple) -> dict:
 
     t0 = time.perf_counter()
     m = cls(Y, **kw).fit(
-        max_iter=max_iter, tol=tol, tol_mode="abs", n_restarts=n_restarts, verbose=False
+        max_iter=max_iter,
+        tol=tol,
+        tol_mode="abs",
+        n_restarts=n_restarts,
+        qk_warmup=int(cfg["cavi_qk_warmup"]),
+        verbose=False,
     )
     dt = time.perf_counter() - t0
 
@@ -808,14 +813,15 @@ def parse_args():
         help="Ablation cells to run (default: all 7)",
     )
     ap.add_argument("--cavi-trials", type=int, default=10, help="Trials for CAVI benchmarks (default: 10)")
-    ap.add_argument("--pendigits-seeds", type=int, default=5, help="Seeds for Pendigits SVI (default: 5)")
+    ap.add_argument("--cavi-qk-warmup", type=int, default=0, help="q(K) warmup iterations for CAVI (default: 0)")
+    ap.add_argument("--pendigits-seeds", type=int, default=10, help="Seeds for Pendigits SVI (default: 10)")
     ap.add_argument("--hetero8-restarts", type=int, default=5)
     ap.add_argument("--imbalanced6-restarts", type=int, default=10)
     ap.add_argument("--thyroid-restarts", type=int, default=10)
     ap.add_argument("--soil-restarts", type=int, default=15)
-    ap.add_argument("--pendigits-restarts", type=int, default=10)
-    ap.add_argument("--pendigits-n-iter", type=int, default=500)
-    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--pendigits-restarts", type=int, default=20)
+    ap.add_argument("--pendigits-n-iter", type=int, default=300)
+    ap.add_argument("--workers", type=int, default=5)
     ap.add_argument("--self-test", action="store_true", help="Run parity + algebraic + monotonicity self-test and exit")
     ap.add_argument("--skip-self-test", action="store_true", help="Skip initial quick self-test")
     ap.add_argument(
@@ -846,6 +852,7 @@ def main():
     cfg = dict(
         cavi_seed=42,
         data_dir=str(DATA_DIR),
+        cavi_qk_warmup=int(args.cavi_qk_warmup),
         hetero8_restarts=int(args.hetero8_restarts),
         imbalanced6_restarts=int(args.imbalanced6_restarts),
         thyroid_restarts=int(args.thyroid_restarts),
@@ -949,7 +956,11 @@ def main():
                     benchmarks=list(args.benchmarks),
                     variants=list(args.variants),
                     cavi_trials=int(args.cavi_trials),
+                    cavi_qk_warmup=int(args.cavi_qk_warmup),
                     pendigits_seeds=int(args.pendigits_seeds),
+                    pendigits_restarts=int(args.pendigits_restarts),
+                    pendigits_n_iter=int(args.pendigits_n_iter),
+                    workers=int(args.workers),
                     total_wall_s=float(time.perf_counter() - t_all),
                 ),
                 summary=summary_rows,

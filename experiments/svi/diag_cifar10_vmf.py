@@ -746,8 +746,49 @@ def main():
 
     df_sum = pd.DataFrame(summary_rows)
     df_sum.to_csv(out_dir / "summary.csv", index=False, float_format="%.6f")
+
+    # Per-method unsupervised kappa* selection via peak CosSil
+    sel_rows = []
+    for mode in args.modes:
+        sub_m = df_sum[(df_sum["mode"] == mode) & (~df_sum["learn_shared_kappa"])]
+        for m in METHODS:
+            col = f"{m}_CosSil"
+            if col not in sub_m.columns:
+                continue
+            valid = sub_m[np.isfinite(sub_m[col])]
+            if valid.empty:
+                continue
+            best_r = valid.loc[valid[col].idxmax()]
+            sel_rows.append(
+                dict(
+                    mode=mode,
+                    method=m,
+                    kappa_star=float(best_r["kappa"]),
+                    kappa_label=str(best_r["kappa_label"]),
+                    CosSil=float(best_r[f"{m}_CosSil"]),
+                    CosSil_sd=float(best_r[f"{m}_CosSil_sd"]),
+                    StabARI=float(best_r[f"{m}_StabARI"]),
+                    E_K_plus=float(best_r[f"{m}_Kplus"]),
+                    E_K_plus_sd=float(best_r[f"{m}_Kplus_sd"]),
+                    MAE=float(best_r[f"{m}_MAE"]),
+                    ARI=float(best_r[f"{m}_ARI"]),
+                    ARI_sd=float(best_r[f"{m}_ARI_sd"]),
+                    AMI=float(best_r[f"{m}_AMI"]),
+                )
+            )
+    df_sel = pd.DataFrame(sel_rows)
+    df_sel.to_csv(out_dir / "per_method_selection.csv", index=False, float_format="%.6f")
+
     (out_dir / "results.json").write_text(
-        json.dumps(dict(geometry=geom_records, summary=summary_rows, rows=all_rows), indent=2),
+        json.dumps(
+            dict(
+                geometry=geom_records,
+                summary=summary_rows,
+                per_method_selection=sel_rows,
+                rows=all_rows,
+            ),
+            indent=2,
+        ),
         encoding="utf-8",
     )
 
@@ -773,7 +814,18 @@ def main():
             f"DBI={_fmt(r['SFM01_CosDBI'], '.2f')} ICL/N={_fmt(r['SFM01_ICL_per_obs'], '.2f')} "
             f"Stab={_fmt(r['SFM01_StabARI'], '.3f')}"
         )
+    print("\nPER-METHOD UNSUPERVISED KAPPA* SELECTION (argmax CosSil)")
+    print("-" * 105)
+    for _, sr in df_sel.iterrows():
+        print(
+            f"{sr['mode']:<7} {sr['method']:<6} | kappa*={sr['kappa_star']:5.1f} | "
+            f"CosSil={_fmt(sr['CosSil'], '.4f')}±{_fmt(sr['CosSil_sd'], '.4f')} "
+            f"StabARI={_fmt(sr['StabARI'], '.3f')} | "
+            f"E[K+]={sr['E_K_plus']:5.2f}±{sr['E_K_plus_sd']:.2f} (MAE={sr['MAE']:.2f}) "
+            f"ARI={sr['ARI']:.3f}±{sr['ARI_sd']:.3f} AMI={sr['AMI']:.3f}"
+        )
     print(f"\nSaved summary: {(out_dir / 'summary.csv').resolve()}")
+    print(f"Saved selection: {(out_dir / 'per_method_selection.csv').resolve()}")
     print(f"Saved results: {(out_dir / 'results.json').resolve()}")
 
 

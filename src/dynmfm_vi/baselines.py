@@ -176,23 +176,27 @@ class _MixtureSVICore:
     # =================================================================
     # SVI loop
     # =================================================================
-    def _svi_iteration(self, idx, rho):
+    def _svi_iteration(self, idx, rho, do_sort=False):
         Yb = self.Y[idx]
         scale = self.N / idx.size
         r = self._responsibilities(self._log_rho(Yb))
         self._blend_atoms(rho, Yb, r, scale)
         self._update_atom_hyperprior(damping=rho)
         self._blend_weights(rho, scale * r.sum(axis=0))
+        if do_sort and hasattr(self, "_reorder_atoms"):
+            self._reorder_atoms()
 
     def _fit_single(self, n_iter, batch_size, tau0, kappa0, rng,
                     elbo_every, elbo_idx, verbose,
-                    callback=None, callback_every=0, batch_order=None):
+                    callback=None, callback_every=0, batch_order=None,
+                    sort_until=0):
         B = min(int(batch_size), self.N)
+        sort_until_it = int(sort_until) if sort_until else 0
         for it in range(1, n_iter + 1):
             rho = (tau0 + it) ** (-kappa0)
             idx = (rng.choice(self.N, size=B, replace=False)
                    if batch_order is None else np.asarray(batch_order[it - 1]))
-            self._svi_iteration(idx, rho)
+            self._svi_iteration(idx, rho, do_sort=(sort_until_it > 0 and it <= sort_until_it))
             if callback is not None and callback_every and it % callback_every == 0:
                 callback(self, it, time.perf_counter() - self._t0)
             if elbo_every and it % elbo_every == 0:
@@ -205,7 +209,8 @@ class _MixtureSVICore:
     def fit(self, n_iter=1000, batch_size=256, tau0=1.0, kappa0=0.7,
             elbo_every=0, elbo_size=None, n_restarts=1,
             shared_elbo_idx=True, verbose=False,
-            callback=None, callback_every=0, batch_order=None):
+            callback=None, callback_every=0, batch_order=None,
+            sort_until=0):
         self._t0 = time.perf_counter()
         best_elbo, best_state = -np.inf, None
         k_schedule = (
@@ -232,7 +237,8 @@ class _MixtureSVICore:
                             else rng.choice(self.N, size=elbo_size, replace=False))
             self._fit_single(n_iter, batch_size, tau0, kappa0, rng,
                              elbo_every, elbo_idx, verbose,
-                             callback, callback_every, batch_order)
+                             callback, callback_every, batch_order,
+                             sort_until=sort_until)
             L, E_K_plus = self.elbo(elbo_idx)
             self.elbo_history.append((n_iter, L, time.perf_counter() - self._t0))
             if verbose:
@@ -339,7 +345,7 @@ class _MixtureCAVICore(_MixtureSVICore):
     # ------------------------------------------------------------------
     # One full-batch CAVI iteration
     # ------------------------------------------------------------------
-    def _cavi_iteration(self, damping=1.0):
+    def _cavi_iteration(self, damping=1.0, do_sort=False):
         """Run one full-batch CAVI iteration.
 
         Parameters
@@ -348,6 +354,9 @@ class _MixtureCAVICore(_MixtureSVICore):
             Relaxation parameter.  damping=1.0 is ordinary CAVI.
             Values in (0, 1) damp the natural-parameter updates and can help
             stabilize difficult runs.
+        do_sort : bool, default False
+            If True and the weight model supports ``_reorder_atoms``, sort
+            components in descending order of effective count after updating.
         """
         damping = float(damping)
 
@@ -370,6 +379,9 @@ class _MixtureCAVICore(_MixtureSVICore):
         #     gamma2_hat_j = E[alpha] + sum_{l>j} Nk_l
         # followed by q(alpha) update.
         self._blend_weights(damping, r.sum(axis=0))
+
+        if do_sort and hasattr(self, "_reorder_atoms"):
+            self._reorder_atoms()
 
         # The stored responsibilities are no longer guaranteed to correspond
         # exactly to the updated globals, so discard them.  They are recomputed
@@ -404,6 +416,7 @@ class _MixtureCAVICore(_MixtureSVICore):
         callback=None,
         callback_every=0,
         batch_order=None,
+        sort_until=0,
     ):
         """Fit by full-batch CAVI.
 
@@ -521,10 +534,14 @@ class _MixtureCAVICore(_MixtureSVICore):
             final_E_K_plus = float("nan")
             last_it = 0
 
+            sort_until_it = int(sort_until) if sort_until else 0
             for it in range(1, n_iter + 1):
                 last_it = it
 
-                self._cavi_iteration(damping=damping)
+                self._cavi_iteration(
+                    damping=damping,
+                    do_sort=(sort_until_it > 0 and it <= sort_until_it),
+                )
 
                 if (
                     callback is not None
@@ -668,6 +685,19 @@ class DPWeights:
         self.gamma2_hat = (1.0 - rho) * self.gamma2_hat + rho * g2_c
         self._update_q_alpha()
 
+    def _reorder_atoms(self):
+        """Reorder stick-breaking components by descending effective count."""
+        Nk = np.empty(self.T, dtype=float)
+        Nk[:-1] = np.maximum(self.gamma1_hat - 1.0, 0.0)
+        Nk[-1] = max(self.N - float(np.sum(Nk[:-1])), 0.0)
+        order = np.argsort(-Nk, kind="stable")
+        if np.array_equal(order, np.arange(self.T)):
+            return
+        for name in self._atom_params:
+            setattr(self, name, getattr(self, name)[order])
+        self._set_weights_from_counts(Nk[order])
+        self._invalidate_atoms()
+
     def _kl_weights(self):
         g1, g2 = self.gamma1_hat, self.gamma2_hat
         _, E_log_V, E_log_1mV = self._E_log_stick_weights()
@@ -727,6 +757,10 @@ class FiniteWeights:
     def _blend_weights(self, rho, N_tilde):
         self.alpha_hat = ((1.0 - rho) * self.alpha_hat
                           + rho * (self.alpha0 / self.T + N_tilde))
+
+    def _reorder_atoms(self):
+        """No-op: symmetric Dirichlet finite mixtures are permutation-invariant."""
+        pass
 
     def _kl_weights(self):
         a_hat = self.alpha_hat

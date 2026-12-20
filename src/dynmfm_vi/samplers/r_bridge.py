@@ -230,6 +230,12 @@ def run_r_gaussian_ts(
                 except OSError:
                     pass
 
+    p = Y_tr.shape[1]
+    k_plus_mode = int(res["K_plus_mode"])
+    mu_mean = np.asarray(res["mu_mean"], dtype=float).reshape(k_plus_mode, p)
+    sig_mean = np.asarray(res["sig_mean"], dtype=float).reshape(k_plus_mode, p, p)
+    eta_raw = np.asarray(res["eta_mean"], dtype=float).reshape(k_plus_mode)
+    eta_mean = eta_raw / np.maximum(eta_raw.sum(), 1e-12)
     p_K = np.asarray(res["p_K"], dtype=float)
     p_Kplus = np.asarray(res["p_Kplus"], dtype=float)
     return dict(
@@ -239,7 +245,7 @@ def run_r_gaussian_ts(
         sd_K=float(res["sd_K"]),
         K_quantiles=pmf_quantiles(p_K),
         p_K=p_K,
-        K_plus_mode=int(res["K_plus_mode"]),
+        K_plus_mode=k_plus_mode,
         E_K_plus=float(res["E_K_plus"]),
         sd_K_plus=float(res["sd_K_plus"]),
         K_plus_quantiles=pmf_quantiles(p_Kplus),
@@ -248,6 +254,9 @@ def run_r_gaussian_ts(
         ess_K=float(res["ess_K"]),
         ess_K_plus=float(res["ess_K_plus"]),
         mh_accept_rate=float(res["mh_accept_rate"]),
+        mu_mean=mu_mean,
+        sig_mean=sig_mean,
+        eta_mean=eta_mean,
         assignments=np.asarray(res["S_mode"], dtype=int),
         pred_log_lik=_safe_float(res.get("pred_log_lik")),
         used_fallback=bool(res.get("used_fallback", False)),

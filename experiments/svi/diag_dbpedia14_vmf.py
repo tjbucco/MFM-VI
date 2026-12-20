@@ -604,12 +604,14 @@ def _dbpedia14_diag_one_seed(args_tuple):
         verbose=False,
     )
 
-    builders = {
+    all_builders = {
         "DP": ("DP", lambda: DPMixtureSVI_vMF(db_tr, T=T, s1=a0, s2=b0, **common)),
         "SFM01": ("SFM", lambda: FiniteMixtureSVI_vMF(db_tr, T=T, alpha0=0.01 * T, **common)),
         "SFM1": ("SFM", lambda: FiniteMixtureSVI_vMF(db_tr, T=T, alpha0=1.0 * T, **common)),
         "MFM": ("MFM", lambda: TiedMFM_vMF(db_tr, T=T, a0=a0, b0=b0, sort_atoms=True, **common)),
     }
+    req_methods = tuple(cfg.get("methods", METHODS))
+    builders = {k: all_builders[k] for k in req_methods if k in all_builders}
 
     out = dict(
         mode=cfg["mode"],
@@ -666,19 +668,22 @@ def _nanmean_std(vals: np.ndarray) -> tuple[float, float]:
 def _summarize_condition(
     mode: str,
     kappa_label: str,
+    kappa_val: float,
     learn_shared_kappa: bool,
     rows: list[dict],
     parts_by_method: dict[str, list[np.ndarray]],
+    methods: tuple[str, ...] = METHODS,
 ) -> dict:
     df = pd.DataFrame(rows)
     rec = dict(
         mode=mode,
         dim=int(df["dim"].iloc[0]),
         kappa_label=kappa_label,
+        kappa=float(kappa_val),
         learn_shared_kappa=learn_shared_kappa,
         n_seeds=len(df),
     )
-    for m in METHODS:
+    for m in methods:
         kp = df[f"{m}_Kplus"].to_numpy(float)
         ari = df[f"{m}_ARI"].to_numpy(float)
         ami = df[f"{m}_AMI"].to_numpy(float)
@@ -782,6 +787,13 @@ def parse_args():
         action="store_true",
         help="recompute cached preprocessed float16 files",
     )
+    ap.add_argument(
+        "--methods",
+        nargs="+",
+        choices=list(METHODS),
+        default=list(METHODS),
+        help="Subset of methods to evaluate (default: MFM DP SFM01 SFM1)",
+    )
     ap.add_argument("--out-dir", default=str(OUTPUTS_DIR / "svi_benchmarks" / "dbpedia14_vmf_diag"))
     args = ap.parse_args()
     for mode in args.modes:
@@ -838,6 +850,7 @@ def main():
                 learn_shared_kappa=learn_k,
                 kappa_max=float(args.learn_shared_kappa_max),
                 kappa_label=k_label,
+                methods=tuple(args.methods),
                 tr_path=str(tr_p),
                 te_path=str(te_p),
                 y_te_path=str(y_te_path),
@@ -884,15 +897,62 @@ def main():
             cond_rows = [item[0] for item in cond_items]
             parts_by_method = {
                 m: [item[1][m] for item in cond_items]
-                for m in METHODS
+                for m in args.methods
             }
             all_rows.extend(cond_rows)
-            summary_rows.append(_summarize_condition(mode, k_label, learn_k, cond_rows, parts_by_method))
+            summary_rows.append(
+                _summarize_condition(
+                    mode, k_label, kappa_val, learn_k, cond_rows, parts_by_method,
+                    methods=tuple(args.methods),
+                )
+            )
 
     df_sum = pd.DataFrame(summary_rows)
     df_sum.to_csv(out_dir / "summary.csv", index=False, float_format="%.6f")
+
+    # Per-method unsupervised kappa* selection via peak CosSil
+    sel_rows = []
+    for mode in args.modes:
+        sub_m = df_sum[(df_sum["mode"] == mode) & (~df_sum["learn_shared_kappa"])]
+        for m in args.methods:
+            col = f"{m}_CosSil"
+            if col not in sub_m.columns:
+                continue
+            valid = sub_m[np.isfinite(sub_m[col])]
+            if valid.empty:
+                continue
+            best_r = valid.loc[valid[col].idxmax()]
+            kp_m = float(best_r[f"{m}_Kplus"])
+            sel_rows.append(
+                dict(
+                    mode=mode,
+                    method=m,
+                    kappa_star=float(best_r["kappa"]),
+                    kappa_label=str(best_r["kappa_label"]),
+                    CosSil=float(best_r[f"{m}_CosSil"]),
+                    CosSil_sd=float(best_r[f"{m}_CosSil_sd"]),
+                    StabARI=float(best_r[f"{m}_StabARI"]),
+                    E_K_plus=kp_m,
+                    E_K_plus_sd=float(best_r[f"{m}_Kplus_sd"]),
+                    MAE=float(abs(kp_m - 14.0)),
+                    ARI=float(best_r[f"{m}_ARI"]),
+                    ARI_sd=float(best_r[f"{m}_ARI_sd"]),
+                    AMI=float(best_r[f"{m}_AMI"]),
+                )
+            )
+    df_sel = pd.DataFrame(sel_rows)
+    df_sel.to_csv(out_dir / "per_method_selection.csv", index=False, float_format="%.6f")
+
     (out_dir / "results.json").write_text(
-        json.dumps(dict(geometry=geom_records, summary=summary_rows, rows=all_rows), indent=2),
+        json.dumps(
+            dict(
+                geometry=geom_records,
+                summary=summary_rows,
+                per_method_selection=sel_rows,
+                rows=all_rows,
+            ),
+            indent=2,
+        ),
         encoding="utf-8",
     )
 
@@ -901,24 +961,42 @@ def main():
     print("=" * 140)
     for _, r in df_sum.iterrows():
         khat_str = f" khat={r['MFM_khat']:5.1f}" if r["learn_shared_kappa"] and "MFM_khat" in r else ""
+        if "MFM_Kplus" in r:
+            print(
+                f"{r['mode']:<9} {r['kappa_label']:<22} | "
+                f"MFM K+={r['MFM_Kplus']:5.2f}±{r['MFM_Kplus_sd']:.2f} ARI={r['MFM_ARI']:.3f} "
+                f"Sil={_fmt(r['MFM_CosSil'], '.3f')} DBI={_fmt(r['MFM_CosDBI'], '.2f')} "
+                f"CH={_fmt(r['MFM_SphCH'], '.0f')} MaxCos={_fmt(r['MFM_MaxCentCos'], '.2f')} "
+                f"ICL/N={_fmt(r['MFM_ICL_per_obs'], '.2f')} H={_fmt(r['MFM_H_alloc'], '.3f')} "
+                f"Stab={_fmt(r['MFM_StabARI'], '.3f')}{khat_str}"
+            )
+        parts = []
+        if "DP_Kplus" in r:
+            parts.append(
+                f"DP  K+={r['DP_Kplus']:5.2f} ARI={r['DP_ARI']:.3f} Sil={_fmt(r['DP_CosSil'], '.3f')} "
+                f"DBI={_fmt(r['DP_CosDBI'], '.2f')} ICL/N={_fmt(r['DP_ICL_per_obs'], '.2f')} "
+                f"Stab={_fmt(r['DP_StabARI'], '.3f')}"
+            )
+        if "SFM01_Kplus" in r:
+            parts.append(
+                f"SFM01 K+={r['SFM01_Kplus']:5.2f} ARI={r['SFM01_ARI']:.3f} Sil={_fmt(r['SFM01_CosSil'], '.3f')} "
+                f"DBI={_fmt(r['SFM01_CosDBI'], '.2f')} ICL/N={_fmt(r['SFM01_ICL_per_obs'], '.2f')} "
+                f"Stab={_fmt(r['SFM01_StabARI'], '.3f')}"
+            )
+        if parts:
+            print(f"{'':<32} | " + " || ".join(parts))
+    print("\nPER-METHOD UNSUPERVISED KAPPA* SELECTION (argmax CosSil)")
+    print("-" * 105)
+    for _, sr in df_sel.iterrows():
         print(
-            f"{r['mode']:<9} {r['kappa_label']:<22} | "
-            f"MFM K+={r['MFM_Kplus']:5.2f}±{r['MFM_Kplus_sd']:.2f} ARI={r['MFM_ARI']:.3f} "
-            f"Sil={_fmt(r['MFM_CosSil'], '.3f')} DBI={_fmt(r['MFM_CosDBI'], '.2f')} "
-            f"CH={_fmt(r['MFM_SphCH'], '.0f')} MaxCos={_fmt(r['MFM_MaxCentCos'], '.2f')} "
-            f"ICL/N={_fmt(r['MFM_ICL_per_obs'], '.2f')} H={_fmt(r['MFM_H_alloc'], '.3f')} "
-            f"Stab={_fmt(r['MFM_StabARI'], '.3f')}{khat_str}"
-        )
-        print(
-            f"{'':<32} | "
-            f"DP  K+={r['DP_Kplus']:5.2f} ARI={r['DP_ARI']:.3f} Sil={_fmt(r['DP_CosSil'], '.3f')} "
-            f"DBI={_fmt(r['DP_CosDBI'], '.2f')} ICL/N={_fmt(r['DP_ICL_per_obs'], '.2f')} "
-            f"Stab={_fmt(r['DP_StabARI'], '.3f')} || "
-            f"SFM01 K+={r['SFM01_Kplus']:5.2f} ARI={r['SFM01_ARI']:.3f} Sil={_fmt(r['SFM01_CosSil'], '.3f')} "
-            f"DBI={_fmt(r['SFM01_CosDBI'], '.2f')} ICL/N={_fmt(r['SFM01_ICL_per_obs'], '.2f')} "
-            f"Stab={_fmt(r['SFM01_StabARI'], '.3f')}"
+            f"{sr['mode']:<9} {sr['method']:<6} | kappa*={sr['kappa_star']:5.1f} | "
+            f"CosSil={_fmt(sr['CosSil'], '.4f')}±{_fmt(sr['CosSil_sd'], '.4f')} "
+            f"StabARI={_fmt(sr['StabARI'], '.3f')} | "
+            f"E[K+]={sr['E_K_plus']:5.2f}±{sr['E_K_plus_sd']:.2f} (MAE={sr['MAE']:.2f}) "
+            f"ARI={sr['ARI']:.3f}±{sr['ARI_sd']:.3f} AMI={sr['AMI']:.3f}"
         )
     print(f"\nSaved summary: {(out_dir / 'summary.csv').resolve()}")
+    print(f"Saved selection: {(out_dir / 'per_method_selection.csv').resolve()}")
     print(f"Saved results: {(out_dir / 'results.json').resolve()}")
 
 

@@ -1195,7 +1195,7 @@ def run_pendigits_benchmark(n_seeds, workers, cfg_overrides=None):
     cfg = _apply_overrides(
         dict(
             pca=10, K_true=10, sF=20.0, T=35, held=150, a0=1.0, b0=0.3,
-            init="random", restarts=20, n_iter=500, batch_size=256,
+            init="random", restarts=20, n_iter=300, batch_size=256,
             elbo_every=0, elbo_size=None, tau0=2.0, kappa0=0.55,
             run_fmelbo=True,
         ),
@@ -1271,7 +1271,7 @@ def run_zhengmix8eq_benchmark(n_seeds, workers, cfg_overrides=None):
         dict(
             V=1000, count_mode="median_norm", a_dir0=0.1, K_true=8, T=25, a0=1.0, b0=0.3,
             init="random", init_size=2000, restarts=20,
-            n_iter=400, batch_size=256, elbo_every=0, elbo_size=None, tau0=2.0, kappa0=0.55,
+            n_iter=200, batch_size=256, elbo_every=0, elbo_size=None, tau0=2.0, kappa0=0.55,
             run_fmelbo=True,
         ),
         cfg_overrides,
@@ -1300,7 +1300,7 @@ def run_cifar10_vmf_benchmark(n_seeds, workers, kappa=12.0, preprocess="center",
         dict(
             p=768, K_true=10, kappa=float(kappa), learn_shared_kappa=False, preprocess=str(preprocess), T=40, a0=1.0, b0=0.3,
             init="random", init_size=4000, restarts=20,
-            n_iter=250, batch_size=1024, elbo_every=0, elbo_size=10000, tau0=2.0, kappa0=0.55,
+            n_iter=150, batch_size=1024, elbo_every=0, elbo_size=10000, tau0=2.0, kappa0=0.55,
             run_fmelbo=False,
         ),
         cfg_overrides,
@@ -1330,7 +1330,7 @@ def run_dbpedia14_vmf_benchmark(n_seeds, workers, kappa=12.0, preprocess="center
         dict(
             p=768, K_true=14, kappa=float(kappa), learn_shared_kappa=False, preprocess=str(preprocess), T=50, a0=1.0, b0=0.3,
             init="random", init_size=5000, restarts=20,
-            n_iter=250, batch_size=1024, elbo_every=0, elbo_size=15000, tau0=2.0, kappa0=0.55,
+            n_iter=150, batch_size=1024, elbo_every=0, elbo_size=15000, tau0=2.0, kappa0=0.55,
             run_fmelbo=False,
         ),
         cfg_overrides,
