@@ -1,0 +1,66 @@
+\documentclass[border=2pt]{standalone}
+\usepackage{amsmath,amsfonts,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+\usepackage{array}
+\usepackage[caption=false,font=normalsize,labelfont=sf,textfont=sf]{subfig}
+\usepackage{textcomp}
+\usepackage{enumitem}
+\usepackage{stfloats}
+\usepackage{url}
+\usepackage{verbatim}
+\usepackage{cite}
+\usepackage{graphicx}
+\newcommand{\indep}{\rotatebox[origin=c]{90}{$\models$}}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{pdfpages}
+\usepackage{tikz}
+\usetikzlibrary{shadows}
+\usetikzlibrary{intersections}
+\usetikzlibrary{shapes}
+\usetikzlibrary{patterns}
+\usetikzlibrary{arrows}
+\usetikzlibrary{calc,patterns,angles,quotes}
+\IfFileExists{macro_preamble.tex}{\input{macro_preamble.tex}}{}
+\newcommand{\ist}{\hspace*{.3mm}}
+
+\begin{document}
+\scalebox{1}{
+\begin{tikzpicture}
+	\begin{axis}[
+		ymin = 0,
+		ymax = 32,
+		height = 5.9cm,
+		width = 8.3cm,
+		xmin = 1,
+		xmax = 10,
+		xtick = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
+		legend cell align={left},
+		xlabel={\normalsize Seed},
+		ylabel style={yshift=-0.25cm},
+		ylabel={\normalsize Held-out $\mathbb{E}[K_+]$},
+		legend style={at={(1.52,0.72)}, legend columns=1, anchor=east, align=left},
+		]
+		\addplot [solid, mark=*, mark size=1.6pt, red, line width=1.1pt, mark options={solid}] table [x=trial, y expr=\thisrow{MFM_untied_Kplus}] {Data/cifar10_vmf_seeds.dat};
+		\addplot [dashed, mark=pentagon*, mark size=1.6pt, teal!85!black, line width=1.0pt, mark options={solid}] table [x=trial, y expr=\thisrow{MFM_tied_Kplus}] {Data/cifar10_vmf_seeds.dat};
+		\addplot [solid, mark=o, mark size=1.5pt, blue, line width=0.7pt, mark options={solid}] table [x=trial, y expr=\thisrow{DP_Kplus}] {Data/cifar10_vmf_seeds.dat};
+		\addplot [solid, mark=square, mark size=1.5pt, olive, line width=0.7pt, mark options={solid}] table [x=trial, y expr=\thisrow{SFM01_Kplus}] {Data/cifar10_vmf_seeds.dat};
+		\addplot [densely dashed, mark=triangle, mark size=1.6pt, black!65, line width=0.7pt, mark options={solid}] table [x=trial, y expr=\thisrow{SFM1_Kplus}] {Data/cifar10_vmf_seeds.dat};
+		\addplot [solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={solid}] table [x=trial, y expr=\thisrow{FMELBO_Kplus}] {Data/cifar10_vmf_seeds.dat};
+		\addplot [dotted, black, line width=0.8pt] table [x=trial, y expr=\thisrow{K_true}] {Data/cifar10_vmf_seeds.dat};
+		\legend{
+			\footnotesize \textcolor{red}{\textbf{MFM-SVI}},
+			\footnotesize \textcolor{teal!85!black}{\textbf{sMFM-SVI}},
+			\footnotesize DP-SVI,
+			\footnotesize SFM-SVI ($e_0=0.01$),
+			\footnotesize SFM-SVI ($e_0=1.0$),
+			\footnotesize FM-ELBO-SVI,
+			\footnotesize True $K=10$,
+		};
+	\end{axis}
+\end{tikzpicture}
+}
+\end{document}

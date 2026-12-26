@@ -62,8 +62,8 @@ METHOD_SPECS = {
         bar_style="draw=black!70, fill=black!25",
     ),
     "FMELBO": dict(
-        legend=r"FM-ELBO-SVI",
-        summary_legend=r"FM-ELBO-SVI",
+        legend=r"FM-ELBO-Dyn-SVI",
+        summary_legend=r"FM-ELBO-Dyn-SVI",
         line_style="solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={solid}",
         bar_style="draw=violet!85!black, fill=violet!40",
     ),
@@ -214,13 +214,14 @@ def _summarize_bench(idx: int, name: str, K_true: int, df: pd.DataFrame, active_
         if col_kp not in df.columns or not df[col_kp].notna().any():
             for suf in ("Kplus", "Kplus_sd", "MAE", "ratio", "ratio_sd",
                         "ARI", "ARI_sd", "AMI", "AMI_sd", "NMI", "NMI_sd",
-                        "exact", "time", "time_sd"):
+                        "PLL", "PLL_sd", "exact", "time", "time_sd"):
                 row[f"{m}_{suf}"] = float("nan")
             continue
         kp = df[col_kp].to_numpy(float)
         ar = df[f"{m}_ARI"].to_numpy(float)
         am = df[f"{m}_AMI"].to_numpy(float) if f"{m}_AMI" in df.columns else np.full_like(ar, float("nan"))
         nm = df[f"{m}_NMI"].to_numpy(float) if f"{m}_NMI" in df.columns else np.full_like(ar, float("nan"))
+        pl = df[f"{m}_PLL"].to_numpy(float) if f"{m}_PLL" in df.columns else np.full_like(ar, float("nan"))
         ex = df[f"{m}_exact"].to_numpy(float)
         tm = df[f"{m}_time"].to_numpy(float) if f"{m}_time" in df.columns else np.full_like(ar, float("nan"))
         row[f"{m}_Kplus"] = float(np.nanmean(kp))
@@ -234,6 +235,8 @@ def _summarize_bench(idx: int, name: str, K_true: int, df: pd.DataFrame, active_
         row[f"{m}_AMI_sd"] = float(np.nanstd(am))
         row[f"{m}_NMI"] = float(np.nanmean(nm))
         row[f"{m}_NMI_sd"] = float(np.nanstd(nm))
+        row[f"{m}_PLL"] = float(np.nanmean(pl)) if np.isfinite(pl).any() else float("nan")
+        row[f"{m}_PLL_sd"] = float(np.nanstd(pl)) if np.isfinite(pl).any() else float("nan")
         row[f"{m}_exact"] = float(np.nanmean(ex))
         row[f"{m}_time"] = float(np.nanmean(tm))
         row[f"{m}_time_sd"] = float(np.nanstd(tm))
@@ -749,9 +752,9 @@ def parse_args():
     ap.add_argument("--dbpedia-kappa", type=float, default=37.0,
                     help="vMF concentration kappa for dbpedia14_vmf (default: 37.0)")
     ap.add_argument("--skip-fmelbo", action="store_true",
-                    help="skip FM-ELBO sweep on legacy PCA-Gaussian benchmarks")
+                    help="skip FM-ELBO-Dyn sweep on legacy PCA-Gaussian benchmarks")
     ap.add_argument("--with-new-fmelbo", action="store_true",
-                    help="also run FM-ELBO sweep on ng20 / cifar10_vmf / dbpedia14_vmf")
+                    help="also run FM-ELBO-Dyn sweep on ng20 / cifar10_vmf / dbpedia14_vmf")
     ap.add_argument("--import-cached", action="store_true",
                     help="import existing 10-seed ng20, cifar10_vmf, and dbpedia14_vmf JSONs into all_results.json")
     ap.add_argument("--out-dir", default=str(SCRIPT_DIR / "results_benchmarks"),
@@ -825,9 +828,9 @@ def main():
         df_sum = pd.read_csv(sum_csv)
         for _, r in df_sum.iterrows():
             fm_str = (
-                f"FM-ELBO {r['FMELBO_Kplus']:5.2f} ARI={r['FMELBO_ARI']:.3f} ({r['FMELBO_time']:.1f}s)"
+                f"FM-ELBO-Dyn {r['FMELBO_Kplus']:5.2f} ARI={r['FMELBO_ARI']:.3f} ({r['FMELBO_time']:.1f}s)"
                 if not pd.isna(r["FMELBO_Kplus"])
-                else "FM-ELBO omitted"
+                else "FM-ELBO-Dyn omitted"
             )
             print(
                 f"  {r['benchmark']:<18} (K={int(r['K_true']):2d}) | "

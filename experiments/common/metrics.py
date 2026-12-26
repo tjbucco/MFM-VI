@@ -34,7 +34,7 @@ __all__ = [
     "write_dat_and_csv",
 ]
 
-ELBO_TRACE_EXCLUDED_METHODS = frozenset({"FMELBO", "TS"})
+ELBO_TRACE_EXCLUDED_METHODS = frozenset({"FMELBO", "FMELBO_Dyn", "TS"})
 
 
 def total_variation(p: np.ndarray, q: np.ndarray) -> float:
@@ -90,7 +90,7 @@ def write_dat_and_csv(df: pd.DataFrame, data_dir: Path, stem: str):
 def kplus(m: Any, kind: str, H: np.ndarray) -> Tuple[float, int]:
     """Expected occupied clusters E[K_+] and MAP K (or -1 for non-MFM baselines)."""
     E = m._expected_log_lik(H)
-    if kind == "MFM":
+    if kind == "MFM" or hasattr(m, "_local_step") or hasattr(m, "_local"):
         if hasattr(m, "a"):
             o = m._local(E, want_kplus=True)
         else:
@@ -355,7 +355,7 @@ def aggregate_elbo_traces(
 ) -> pd.DataFrame:
     """Aggregate per-trial ELBO histories into mean/sd columns aligned by iteration.
 
-    Excludes FM-ELBO and TS. Within each method's observed iteration span
+    Excludes FM-ELBO-Dyn and TS. Within each method's observed iteration span
     ``[min_iter, max_iter]``, early-converged trials carry forward their final
     converged ELBO so the trial sample size remains constant until ``max_iter``.
     """

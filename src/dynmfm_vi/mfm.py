@@ -314,7 +314,7 @@ class _MFMCore:
     # =================================================================
     # SVI iteration
     # =================================================================
-    def _svi_iteration(self, idx, rho, update_qK=True, qk_temp=1.0, do_sort=None):
+    def _svi_iteration(self, idx, rho, update_qK=True, qk_temp=1.0, do_sort=None, elbo_gated_sort=True):
         Yb = self.Y[idx]
         scale = self.N / idx.size
         act = self.active
@@ -344,13 +344,97 @@ class _MFMCore:
             self.pi = np.exp(self.log_pi)
 
         sort_flag = self.sort_atoms if do_sort is None else bool(do_sort)
-        if sort_flag:
+        if sort_flag and not elbo_gated_sort:
             self._sort_batch = (Yb, scale)
             try:
                 self._reorder_atoms()
             finally:
                 del self._sort_batch
         self._update_q_alpha_eta()
+        if sort_flag and elbo_gated_sort:
+            self._sort_batch = (Yb, scale)
+            try:
+                self._reorder_atoms_elbo_gated_svi(Yb, scale, rho, update_qK=update_qK, qk_temp=qk_temp)
+            finally:
+                del self._sort_batch
+
+    def _reorder_atoms_elbo_gated_svi(self, Yb, scale, rho, update_qK=True, qk_temp=1.0):
+        order = np.argsort(-self.mixture_weights(), kind="stable")
+        if np.array_equal(order, np.arange(self.T)):
+            return False
+        self._sort_proposals = getattr(self, "_sort_proposals", 0) + 1
+        E_b = self._expected_log_lik(Yb)
+        out_cur = self._local_step(E_b, want_kplus=False)
+        L_curr = self._elbo_from_ell_svi(out_cur["ell"], scale)
+        snap = self._save_sort_snapshot()
+
+        for name in self._atom_params:
+            setattr(self, name, getattr(self, name)[order])
+        self._invalidate_atoms()
+        E_sorted = E_b[:, order]
+        for kappa in self.kappas[self.active]:
+            full = np.zeros(self.T)
+            full[:kappa] = self.alpha_hat[kappa - 1]
+            new = full[order][:kappa]
+            if np.any(new <= 0.0):
+                log_rho = E_sorted[:, :kappa] - np.log(kappa)
+                rk = np.exp(log_rho - logsumexp(log_rho, axis=1, keepdims=True))
+                self.alpha_hat[kappa - 1] = self.alpha_bar / kappa + scale * rk.sum(axis=0)
+            else:
+                self.alpha_hat[kappa - 1] = new
+        self._update_q_alpha_eta()
+        out_prop = self._local_step(E_sorted, want_kplus=False)
+        if update_qK:
+            act = self.active
+            phi = np.full(self.T, -np.inf)
+            for kappa in self.kappas[act]:
+                score = self._F_tilde_global(kappa) + scale * out_prop["ell"][kappa - 1].sum()
+                if qk_temp != 1.0:
+                    score = float(qk_temp) * score
+                phi[kappa - 1] = self.log_pT_K[kappa - 1] + score
+            new_lp = np.full(self.T, -np.inf)
+            new_lp[act] = phi[act]
+            self.log_pi = new_lp - logsumexp(new_lp)
+            self.pi = np.exp(self.log_pi)
+        L_prop = self._elbo_from_ell_svi(out_prop["ell"], scale)
+        if np.isfinite(L_prop) and L_prop >= L_curr:
+            self._sort_accepts = getattr(self, "_sort_accepts", 0) + 1
+            return True
+        self._restore_sort_snapshot(snap)
+        return False
+
+    def _elbo_from_ell_svi(self, ell, scale):
+        act = self.active
+        F = np.zeros(self.T)
+        for kappa in self.kappas[act]:
+            F[kappa - 1] = self._F_tilde_global(kappa) + scale * ell[kappa - 1].sum()
+        pos = act & (self.pi > 0.0)
+        elbo = np.sum(self.pi[pos] * (self.log_pT_K[pos] + F[pos]))
+        elbo -= np.sum(xlogy(self.pi[act], self.pi[act]))
+        elbo -= self._gamma_kl() + self._kl_atoms().sum() + self._kl_hyperprior()
+        elbo += getattr(self, "_log_prior_kappa", lambda: 0.0)()
+        return float(elbo)
+
+    def _save_sort_snapshot(self):
+        snap = dict(
+            pi=self.pi.copy(),
+            log_pi=self.log_pi.copy(),
+            a_eta_hat=self.a_eta_hat,
+            b_eta_hat=self.b_eta_hat,
+            alpha_bar=self.alpha_bar,
+            alpha_hat=[None if a is None else a.copy() for a in self.alpha_hat],
+            _E_K_plus=getattr(self, "_E_K_plus", float("nan")),
+            _o_k=self._o_k.copy() if hasattr(self, "_o_k") else None,
+            _cavi_cache=getattr(self, "_cavi_cache", None),
+        )
+        for k in self._atom_params:
+            snap[k] = np.copy(getattr(self, k))
+        return snap
+
+    def _restore_sort_snapshot(self, snap):
+        for k, v in snap.items():
+            setattr(self, k, v)
+        self._invalidate_atoms()
 
     def mixture_weights(self):
         """Marginal weight of atom k: sum_{kappa>=k} pi_kappa E[eta_{kappa,k}]."""
@@ -552,6 +636,7 @@ class _MFMCore:
             prune_pi_after=None, prune_pi_every=0, prune_pi_tol=1e-3,
             qk_warmup=3, qk_warmup_mode="uniform",
             sort_every=1, sort_after=None, sort_until=5,
+            elbo_gated_sort=True,
             shared_elbo_idx=True, use_k_schedule=False,
             verbose=False, callback=None, callback_every=0, batch_order=None):
         """Pruning schedule is in iterations; express it in epochs from the
@@ -604,7 +689,8 @@ class _MFMCore:
                 if qk_warmup > 0 and it == qk_warmup and can_sort:
                     do_sort = True
                 self._svi_iteration(
-                    idx, rho, update_qK=update_qK, qk_temp=qk_temp, do_sort=do_sort
+                    idx, rho, update_qK=update_qK, qk_temp=qk_temp,
+                    do_sort=do_sort, elbo_gated_sort=elbo_gated_sort,
                 )
                 if qk_warmup > 0 and it == qk_warmup:
                     self._finish_qk_warmup_qK(qk_warmup_mode)
@@ -761,25 +847,56 @@ class _CAVIMFMCore(_MFMCore):
 
         self.pi = np.exp(self.log_pi)
 
-    def _reorder_atoms(self):
+    def _reorder_atoms(self, elbo_gated_sort=True, E_curr=None, out_curr=None,
+                       L_curr=None, update_qK=True, damping=1.0, qk_temp=1.0):
         """Sort atoms by marginal weight and symmetrically re-initialize
         every active candidate's Dirichlet parameters from the sorted atoms'
-        expected log-likelihoods so promoted atoms enter on equal footing."""
+        expected log-likelihoods so promoted atoms enter on equal footing.
+        When elbo_gated_sort=True, accept the proposed permutation only if
+        the surrogate ELBO does not decrease."""
         order = np.argsort(-self.mixture_weights(), kind="stable")
         if np.array_equal(order, np.arange(self.T)):
-            return None
+            return (False, E_curr, out_curr, L_curr) if elbo_gated_sort else None
+        if not elbo_gated_sort:
+            for name in self._atom_params:
+                setattr(self, name, getattr(self, name)[order])
+            self._invalidate_atoms()
+            E_sorted = self._expected_log_lik(self.Y)
+            for kappa in self.kappas[self.active]:
+                log_rho = E_sorted[:, :kappa] - np.log(kappa)
+                rk = np.exp(log_rho - logsumexp(log_rho, axis=1, keepdims=True))
+                self.alpha_hat[kappa - 1] = self.alpha_bar / kappa + rk.sum(axis=0)
+            self._cavi_cache = None
+            return E_sorted
+
+        self._sort_proposals = getattr(self, "_sort_proposals", 0) + 1
+        snap = self._save_sort_snapshot()
         for name in self._atom_params:
             setattr(self, name, getattr(self, name)[order])
         self._invalidate_atoms()
-        E_sorted = self._expected_log_lik(self.Y)
+        E_sorted = E_curr[:, order]
         for kappa in self.kappas[self.active]:
-            log_rho = E_sorted[:, :kappa] - np.log(kappa)
-            rk = np.exp(log_rho - logsumexp(log_rho, axis=1, keepdims=True))
-            self.alpha_hat[kappa - 1] = self.alpha_bar / kappa + rk.sum(axis=0)
-        self._cavi_cache = None
-        return E_sorted
+            full = np.zeros(self.T)
+            full[:kappa] = self.alpha_hat[kappa - 1]
+            new = full[order][:kappa]
+            if np.any(new <= 0.0):
+                log_rho = E_sorted[:, :kappa] - np.log(kappa)
+                rk = np.exp(log_rho - logsumexp(log_rho, axis=1, keepdims=True))
+                self.alpha_hat[kappa - 1] = self.alpha_bar / kappa + rk.sum(axis=0)
+            else:
+                self.alpha_hat[kappa - 1] = new
+        self._update_q_alpha_eta()
+        out_prop = self._local_step(E_sorted, keep_r=self._should_cache_r(), want_kplus=True)
+        if update_qK:
+            self._update_qK_from_local(out_prop["ell"], damping=damping, qk_temp=qk_temp)
+        L_prop = self._elbo_from_ell(out_prop["ell"])
+        if np.isfinite(L_prop) and L_prop >= L_curr:
+            self._sort_accepts = getattr(self, "_sort_accepts", 0) + 1
+            return True, E_sorted, out_prop, L_prop
+        self._restore_sort_snapshot(snap)
+        return False, E_curr, out_curr, L_curr
 
-    def _cavi_iteration(self, damping=1.0, update_qK=True, qk_temp=1.0, do_sort=None):
+    def _cavi_iteration(self, damping=1.0, update_qK=True, qk_temp=1.0, do_sort=None, elbo_gated_sort=True):
         """One full sweep matching Algorithm 1 of the manuscript:
         atoms -> eta -> alpha_eta (and alpha_bar) -> atom expectations -> S -> K.
         Uses a single full-data local pass per iteration."""
@@ -810,7 +927,7 @@ class _CAVIMFMCore(_MFMCore):
                 )
 
         sort_flag = self.sort_atoms if do_sort is None else bool(do_sort)
-        E_new = self._reorder_atoms() if sort_flag else None
+        E_new = self._reorder_atoms() if (sort_flag and not elbo_gated_sort) else None
 
         # Step 4 (Algorithm 1): q(alpha_eta) update and linearization re-centering.
         self._update_q_alpha_eta()
@@ -826,6 +943,13 @@ class _CAVIMFMCore(_MFMCore):
                 out_new["ell"], damping=damping, qk_temp=qk_temp
             )
 
+        L_cur = self._elbo_from_ell(out_new["ell"])
+        if sort_flag and elbo_gated_sort:
+            _, E_new, out_new, L_cur = self._reorder_atoms(
+                elbo_gated_sort=True, E_curr=E_new, out_curr=out_new,
+                L_curr=L_cur, update_qK=update_qK, damping=damping, qk_temp=qk_temp,
+            )
+
         kp, o_k = self._kplus_from_occ(out_new["occ"])
         self._cavi_cache = dict(
             E=E_new, r=out_new["r"], counts=out_new["counts"],
@@ -833,7 +957,7 @@ class _CAVIMFMCore(_MFMCore):
         )
         self._E_K_plus = kp
         self._o_k = o_k
-        return self._elbo_from_ell(out_new["ell"]), kp
+        return L_cur, kp
 
     def fit(
         self,
@@ -855,6 +979,7 @@ class _CAVIMFMCore(_MFMCore):
         sort_every=1,
         sort_after=None,
         sort_until=5,
+        elbo_gated_sort=True,
         shared_elbo_idx=True,
         use_k_schedule=False,
         verbose=False,
@@ -925,7 +1050,8 @@ class _CAVIMFMCore(_MFMCore):
                 if qk_warmup > 0 and it == qk_warmup and can_sort:
                     do_sort = True
                 L, kp = self._cavi_iteration(
-                    damping=damping, update_qK=update_qK, qk_temp=qk_temp, do_sort=do_sort
+                    damping=damping, update_qK=update_qK, qk_temp=qk_temp,
+                    do_sort=do_sort, elbo_gated_sort=elbo_gated_sort,
                 )
                 if qk_warmup > 0 and it == qk_warmup:
                     if self._finish_qk_warmup_qK(qk_warmup_mode):
@@ -1038,7 +1164,77 @@ class _CAVIMFMCore(_MFMCore):
         self._finalize_responsibilities()
 
         return self
-        
+
+
+class _FixedK0DynMixin:
+    """Restricts _MFMCore / _CAVIMFMCore to a single fixed cardinality K = k_0 = self.T.
+
+    Keeps the dynamic prior eta_{k_0} | alpha_eta ~ Dir_{k_0}(alpha_eta / k_0)
+    with learned alpha_eta ~ Gamma(a0, b0), while skipping unused candidates
+    kappa < k_0, q(K) updates/warmup, and atom sorting.
+    """
+
+    def __init__(self, *args, **kwargs):
+        kwargs["sort_atoms"] = False
+        kwargs.setdefault("keep_r_tol", 0.0)
+        super().__init__(*args, **kwargs)
+
+    def _full_initialize(self, random_state, k_init=None, qk_init="elbo"):
+        self.log_pT_K = np.full(self.T, -np.inf, dtype=float)
+        self.log_pT_K[-1] = 0.0
+        self.active = np.zeros(self.T, dtype=bool)
+        self.active[-1] = True
+        self.log_pi = np.full(self.T, -np.inf, dtype=float)
+        self.log_pi[-1] = 0.0
+        self.pi = np.zeros(self.T, dtype=float)
+        self.pi[-1] = 1.0
+        self.a_eta_hat, self.b_eta_hat = self.a0, self.b0
+        self.alpha_bar = self.a_eta_hat / self.b_eta_hat
+
+        Y0, scale = self._init_atoms(random_state, k_init=k_init)
+        E = self._expected_log_lik(Y0)
+        log_rho = E[:, :self.T] - np.log(self.T)
+        lse = logsumexp(log_rho, axis=1)
+        rk = np.exp(log_rho - lse[:, None])
+        self.alpha_hat = [None] * self.T
+        self.alpha_hat[-1] = self.alpha_bar / self.T + scale * rk.sum(axis=0)
+        self._update_q_alpha_eta()
+
+        self.elbo_history, self.active_history = [], []
+        self.r, self._E_K_plus = None, float("nan")
+        self._o_k = np.full(self.T, float("nan"))
+        self._cavi_cache = None
+
+    def _should_cache_r(self):
+        return (self.N * self.T) * 8 <= 200_000_000
+
+    def _update_qK_from_local(self, ell, damping=1.0, qk_temp=1.0):
+        pass
+
+    def _finish_qk_warmup_qK(self, qk_warmup_mode):
+        return False
+
+    @staticmethod
+    def _validate_schedule_args(
+        qk_warmup, qk_warmup_mode, sort_every, sort_after, sort_until
+    ):
+        return 0, "uniform", 1, 0, 0
+
+    def _svi_iteration(
+        self, idx, rho, update_qK=True, qk_temp=1.0, do_sort=None, elbo_gated_sort=True
+    ):
+        return super()._svi_iteration(
+            idx, rho, update_qK=False, qk_temp=1.0, do_sort=False, elbo_gated_sort=False
+        )
+
+    def _cavi_iteration(
+        self, damping=1.0, update_qK=True, qk_temp=1.0, do_sort=None, elbo_gated_sort=True
+    ):
+        return super()._cavi_iteration(
+            damping=damping, update_qK=False, qk_temp=1.0, do_sort=False, elbo_gated_sort=False
+        )
+
+
 # ========================================================
 # Composed models
 # ========================================================
@@ -1112,9 +1308,75 @@ CAVI_MFM_StudentTIndep = type(
     {},
 )
 
+# Fixed-k0 dynamic finite mixtures (for FM-ELBO-Dyn)
+FixedDynSVI_BetaBernoulli = type(
+    "FixedDynSVI_BetaBernoulli", (BetaBernoulliAtoms, _FixedK0DynMixin, _MFMCore), {}
+)
+FixedDynSVI_Multinomial = type(
+    "FixedDynSVI_Multinomial", (DirichletMultinomialAtoms, _FixedK0DynMixin, _MFMCore), {}
+)
+FixedDynSVI_Wishart = type(
+    "FixedDynSVI_Wishart", (ZeroMeanWishartAtoms, _FixedK0DynMixin, _MFMCore), {}
+)
+FixedDynSVI_Gaussian = type(
+    "FixedDynSVI_Gaussian", (NormalWishartAtoms, _FixedK0DynMixin, _MFMCore), {}
+)
+FixedDynSVI_GaussianIndep = type(
+    "FixedDynSVI_GaussianIndep",
+    (IndependentNormalWishartAtoms, _FixedK0DynMixin, _MFMCore),
+    {},
+)
+FixedDynSVI_StudentT = type(
+    "FixedDynSVI_StudentT", (StudentTAtoms, _FixedK0DynMixin, _MFMCore), {}
+)
+FixedDynSVI_vMF = type(
+    "FixedDynSVI_vMF", (VonMisesFisherAtoms, _FixedK0DynMixin, _MFMCore), {}
+)
+FixedDynSVI_NegBin = type(
+    "FixedDynSVI_NegBin", (NegativeBinomialAtoms, _FixedK0DynMixin, _MFMCore), {}
+)
+
+FixedDynCAVI_BetaBernoulli = type(
+    "FixedDynCAVI_BetaBernoulli", (BetaBernoulliAtoms, _FixedK0DynMixin, _CAVIMFMCore), {}
+)
+FixedDynCAVI_Multinomial = type(
+    "FixedDynCAVI_Multinomial", (DirichletMultinomialAtoms, _FixedK0DynMixin, _CAVIMFMCore), {}
+)
+FixedDynCAVI_Wishart = type(
+    "FixedDynCAVI_Wishart", (ZeroMeanWishartAtoms, _FixedK0DynMixin, _CAVIMFMCore), {}
+)
+FixedDynCAVI_Gaussian = type(
+    "FixedDynCAVI_Gaussian", (NormalWishartAtoms, _FixedK0DynMixin, _CAVIMFMCore), {}
+)
+FixedDynCAVI_GaussianIndep = type(
+    "FixedDynCAVI_GaussianIndep",
+    (IndependentNormalWishartAtoms, _FixedK0DynMixin, _CAVIMFMCore),
+    {},
+)
+FixedDynCAVI_StudentT = type(
+    "FixedDynCAVI_StudentT", (StudentTAtoms, _FixedK0DynMixin, _CAVIMFMCore), {}
+)
+FixedDynCAVI_StudentTIndep = type(
+    "FixedDynCAVI_StudentTIndep",
+    (IndependentStudentTAtoms, _FixedK0DynMixin, _CAVIMFMCore),
+    {},
+)
+FixedDynCAVI_vMF = type(
+    "FixedDynCAVI_vMF", (VonMisesFisherAtoms, _FixedK0DynMixin, _CAVIMFMCore), {}
+)
+FixedDynCAVI_NegBin = type(
+    "FixedDynCAVI_NegBin", (NegativeBinomialAtoms, _FixedK0DynMixin, _CAVIMFMCore), {}
+)
+FixedDynCAVI_Categorical = type(
+    "FixedDynCAVI_Categorical",
+    (DirichletCategoricalAtoms, _FixedK0DynMixin, _CAVIMFMCore),
+    {},
+)
+
 __all__ = [
     "_MFMCore",
     "_CAVIMFMCore",
+    "_FixedK0DynMixin",
     "SVI_MFM_BetaBernoulli",
     "SVI_MFM_Multinomial",
     "SVI_MFM_Wishart",
@@ -1133,4 +1395,22 @@ __all__ = [
     "CAVI_MFM_NegBin",
     "CAVI_MFM_Categorical",
     "CAVI_MFM_StudentTIndep",
+    "FixedDynSVI_BetaBernoulli",
+    "FixedDynSVI_Multinomial",
+    "FixedDynSVI_Wishart",
+    "FixedDynSVI_Gaussian",
+    "FixedDynSVI_GaussianIndep",
+    "FixedDynSVI_StudentT",
+    "FixedDynSVI_vMF",
+    "FixedDynSVI_NegBin",
+    "FixedDynCAVI_BetaBernoulli",
+    "FixedDynCAVI_Multinomial",
+    "FixedDynCAVI_Wishart",
+    "FixedDynCAVI_Gaussian",
+    "FixedDynCAVI_GaussianIndep",
+    "FixedDynCAVI_StudentT",
+    "FixedDynCAVI_StudentTIndep",
+    "FixedDynCAVI_vMF",
+    "FixedDynCAVI_NegBin",
+    "FixedDynCAVI_Categorical",
 ]

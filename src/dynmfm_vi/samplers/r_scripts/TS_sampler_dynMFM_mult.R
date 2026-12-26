@@ -1,5 +1,5 @@
 ##############################################################################################
-#                             Generate a multivariate mixture dataset                                     #
+#                             Generate a multivariate mixture dataset                        #
 ##############################################################################################
 library(MASS)
 library(mvtnorm)
@@ -103,11 +103,18 @@ alpha=1
 eta <- list()
 eta[[1]] <- rep(1/k0,k0)
 
-# prior for alpha for Dirichlet distributions for dynamic MFM
-# we use F(6,3)
-adf1=6; adf2=3
-a=rep(0, Nsim)
-a[1] <- rf(1,df1=adf1,df2=adf2) # initiating a1
+# Prior for alpha_eta (total Dirichlet concentration) for dynamic MFM
+alpha_prior = "Gamma"          # choose "F" or "Gamma"
+adf1 = 6; adf2 = 3         # F(df1, df2) degrees of freedom
+a_alpha = 1; b_alpha = 0.3 # Gamma(shape, rate)
+stopifnot(alpha_prior %in% c("F", "Gamma"),
+          adf1 > 0, adf2 > 0, a_alpha > 0, b_alpha > 0)
+a = rep(0, Nsim)
+if (alpha_prior == "Gamma") {
+  a[1] <- rgamma(1, shape = a_alpha, rate = b_alpha)
+} else {
+  a[1] <- rf(1, df1 = adf1, df2 = adf2)
+}
 #a[1] <- 0.60
 ### initialising Si latent allocations of observations Yi 
 clust <- kmeans(t(Y), centers = k0, nstart = 30, iter.max=300, algorithm="MacQueen")
@@ -279,7 +286,13 @@ s=0.35 # log-scale proposal SD; tune from the observed acceptance rate
 la_p <- log(a[g-1]) + rnorm(1, 0, s)
 a_p <- exp(la_p)
 # function to calculate prior distribution p(a)
-logpa <- function(x) df(x, df1=adf1, df2=adf2, log=T)
+logpa <- function(x) {
+  if (alpha_prior == "Gamma") {
+    dgamma(x, shape = a_alpha, rate = b_alpha, log = TRUE)
+  } else {
+    df(x, df1 = adf1, df2 = adf2, log = TRUE)
+  }
+}
 # function to calculate posterior distribution p(a|C,K)
 #first ratio
 logpa1 <- function(x) lgamma(x) - lgamma(T+x) + k_plus[g]*log(x)
@@ -388,5 +401,4 @@ barplot(p_K, xlab="K", names.arg=1:length(p_K), ylab="p(K|y)")
 # K_ is the posterior mode of K
 K_ = which.max(p_K); K_
 mean(K_vector)
-median(K_vector)
-quantile(K_vector, probs=c(0.25,0.5,0.75))
+median(K_vector

@@ -1,0 +1,57 @@
+\documentclass[varwidth]{standalone}
+\usepackage{amsmath,amsfonts,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+\usepackage{array}
+\usepackage[caption=false,font=normalsize,labelfont=sf,textfont=sf]{subfig}
+\usepackage{textcomp}
+\usepackage{enumitem}
+\usepackage{stfloats}
+\usepackage{url}
+\usepackage{verbatim}
+\usepackage{cite}
+\usepackage{graphicx}
+\newcommand{\indep}{\rotatebox[origin=c]{90}{$\models$}}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{pdfpages}
+\usepackage{tikz}
+\usetikzlibrary{shadows}
+\usetikzlibrary{intersections}
+\usetikzlibrary{shapes}
+\usetikzlibrary{patterns}
+\usetikzlibrary{arrows}
+\usetikzlibrary{calc,patterns,angles,quotes}
+\IfFileExists{macro_preamble.tex}{\input{macro_preamble.tex}}{}
+\newcommand{\ist}{\hspace*{.3mm}}
+
+\begin{document}
+\scalebox{1}{
+\begin{tikzpicture}
+	\begin{axis}[
+		ybar,
+		bar width = 5.0pt,
+		ymin = 0.22,
+		ymax = 1.05,
+		height = 5.3cm,
+		width = 7.0cm,
+		enlarge x limits = 0.24,
+		xtick pos = left,
+		xtick = {1},
+		xticklabels = {Soil},
+		ylabel style={yshift=-0.11cm},
+		ylabel={\normalsize Mean ARI},
+		]
+		\addplot [draw=red, fill=red!65, line width=0.8pt, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{MFM_untied_ARI}, y error=MFM_untied_ARI_sd] {Data/cavi_summary_ari.dat};
+		\addplot [draw=teal!85!black, fill=teal!45, line width=0.8pt, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{MFM_tied_ARI}, y error=MFM_tied_ARI_sd] {Data/cavi_summary_ari.dat};
+		\addplot [draw=orange!90!black, fill=orange!45, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{TS_ARI}, y error=TS_ARI_sd] {Data/cavi_summary_ari.dat};
+		\addplot [draw=blue, fill=blue!45, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{DP_ARI}, y error=DP_ARI_sd] {Data/cavi_summary_ari.dat};
+		\addplot [draw=olive, fill=olive!45, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{SFM01_ARI}, y error=SFM01_ARI_sd] {Data/cavi_summary_ari.dat};
+		%\addplot [draw=black!70, fill=black!25, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{SFM1_ARI}, y error=SFM1_ARI_sd] {Data/cavi_summary_ari.dat};
+		\addplot [draw=violet!85!black, fill=violet!40, error bars/.cd, y dir=both, y explicit] table [x=idx, y expr=\thisrow{FMELBO_ARI}, y error=FMELBO_ARI_sd] {Data/cavi_summary_ari.dat};
+	\end{axis}
+\end{tikzpicture}
+}
+\end{document}

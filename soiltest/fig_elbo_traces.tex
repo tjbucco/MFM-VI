@@ -1,0 +1,70 @@
+\documentclass[varwidth=22cm,border=2pt]{standalone}
+\usepackage{amsmath,amsfonts,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+\usepackage{array}
+\usepackage[caption=false,font=normalsize,labelfont=sf,textfont=sf]{subfig}
+\usepackage{textcomp}
+\usepackage{enumitem}
+\usepackage{stfloats}
+\usepackage{url}
+\usepackage{verbatim}
+\usepackage{cite}
+\usepackage{graphicx}
+\newcommand{\indep}{\rotatebox[origin=c]{90}{$\models$}}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepgfplotslibrary{groupplots}
+\usepackage{pdfpages}
+\usepackage{tikz}
+\usetikzlibrary{shadows}
+\usetikzlibrary{intersections}
+\usetikzlibrary{shapes}
+\usetikzlibrary{patterns}
+\usetikzlibrary{arrows}
+\usetikzlibrary{calc,patterns,angles,quotes}
+\IfFileExists{macro_preamble.tex}{\input{macro_preamble.tex}}{}
+\newcommand{\ist}{\hspace*{.3mm}}
+
+\begin{document}
+\scalebox{1}{
+\begin{tikzpicture}
+	\begin{groupplot}[
+		group style={
+			group name=gp,
+			group size=1 by 1,
+			horizontal sep=1.10cm,
+			vertical sep=1.45cm,
+		},
+		height=4.3cm,
+		width=5.4cm,
+		tick label style={font=\footnotesize},
+		title style={font=\small, yshift=-0.1cm},
+		xlabel style={font=\small, yshift=0.05cm},
+		ylabel style={font=\small, yshift=-0.15cm},
+		legend cell align={left},
+		]
+		\nextgroupplot[
+			title={(a) Soil ($K_{\mathrm{true}}=6$)},
+			unbounded coords=discard,
+			ymin = -4442.22,
+			ymax = -3399.79,
+			xmin=0, xmax=400,
+			xlabel={Iteration},
+			ylabel={Mean ELBO},
+			legend to name=elbo_cavi_leg,
+			legend style={legend columns=4, /tikz/every even column/.append style={column sep=8pt}, align=left, font=\scriptsize},
+			]
+			\addplot [solid, mark=none, red, line width=1.1pt] table [x=iter, y expr=\thisrow{MFM_untied_elbo}] {Data/soil_elbo.dat};
+			\addplot [dashed, mark=none, teal!85!black, line width=1.0pt] table [x=iter, y expr=\thisrow{MFM_tied_elbo}] {Data/soil_elbo.dat};
+			\addplot [solid, mark=none, blue, line width=0.8pt] table [x=iter, y expr=\thisrow{DP_elbo}] {Data/soil_elbo.dat};
+			\addplot [solid, mark=none, olive, line width=0.8pt] table [x=iter, y expr=\thisrow{SFM01_elbo}] {Data/soil_elbo.dat};
+			\addplot [densely dashed, mark=none, black!65, line width=0.8pt] table [x=iter, y expr=\thisrow{SFM1_elbo}] {Data/soil_elbo.dat};
+			\legend{\footnotesize \textcolor{red}{\textbf{MFM-CAVI}}, \footnotesize \textcolor{teal!85!black}{\textbf{sMFM-CAVI}}, \footnotesize DP-CAVI, \footnotesize SFM-CAVI ($e_0=0.01$), \footnotesize SFM-CAVI ($e_0=1.0$)};
+	\end{groupplot}
+	\node[anchor=south] at ($(gp c1r1.north west)!0.5!(gp c1r1.north east) + (0, 0.55cm)$) {\pgfplotslegendfromname{elbo_cavi_leg}};
+\end{tikzpicture}
+}
+\end{document}

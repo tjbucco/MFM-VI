@@ -1,0 +1,61 @@
+\documentclass[border=2pt]{standalone}
+\usepackage{amsmath,amsfonts,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+\usepackage{array}
+\usepackage[caption=false,font=normalsize,labelfont=sf,textfont=sf]{subfig}
+\usepackage{textcomp}
+\usepackage{enumitem}
+\usepackage{stfloats}
+\usepackage{url}
+\usepackage{verbatim}
+\usepackage{cite}
+\usepackage{graphicx}
+\newcommand{\indep}{\rotatebox[origin=c]{90}{$\models$}}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{pdfpages}
+\usepackage{tikz}
+\usetikzlibrary{shadows}
+\usetikzlibrary{intersections}
+\usetikzlibrary{shapes}
+\usetikzlibrary{patterns}
+\usetikzlibrary{arrows}
+\usetikzlibrary{calc,patterns,angles,quotes}
+\IfFileExists{macro_preamble.tex}{\input{macro_preamble.tex}}{}
+\newcommand{\ist}{\hspace*{.3mm}}
+
+\begin{document}
+\begin{tikzpicture}
+	\begin{axis}[
+		hide axis,
+		xmin=0, xmax=1,
+		ymin=0, ymax=1,
+		scale only axis,
+		width=1mm, height=1mm,
+		ybar,
+		legend cell align={left},
+		legend style={
+			at={(0.5,0.5)},
+			anchor=center,
+			legend columns=2,
+			/tikz/every even column/.append style={column sep=6pt},
+		},
+		]
+		\addlegendimage{ybar, draw=red, fill=red!65, line width=0.8pt}
+		\addlegendentry{\footnotesize \textcolor{red}{\textbf{MFM-SVI}}}
+		\addlegendimage{ybar, draw=teal!85!black, fill=teal!45, line width=0.8pt}
+		\addlegendentry{\footnotesize \textcolor{teal!85!black}{\textbf{sMFM-SVI}}}
+		\addlegendimage{ybar, draw=blue, fill=blue!45}
+		\addlegendentry{\footnotesize DP-SVI}
+		\addlegendimage{ybar, draw=olive, fill=olive!45}
+		\addlegendentry{\footnotesize SFM-SVI}
+		%\addlegendimage{ybar, draw=black!70, fill=black!25}
+		%\addlegendentry{\footnotesize SFM-SVI ($e_0=1.0$)}
+		\addlegendimage{ybar, draw=violet!85!black, fill=violet!40}
+		\addlegendentry{\footnotesize FM-ELBO-SVI}
+	\end{axis}
+\end{tikzpicture}
+\end{document}

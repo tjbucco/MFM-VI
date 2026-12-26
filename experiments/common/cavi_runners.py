@@ -6,6 +6,8 @@ import time
 from typing import Any, Dict, List, Optional
 
 import numpy as np
+from scipy.special import logsumexp
+from scipy.stats import betanbinom
 
 from dynmfm_vi.baselines import (
     DPMixtureCAVI_Categorical,
@@ -544,3 +546,62 @@ def run_categorical_cavi_methods(
         else:
             raise ValueError(f"Unknown CAVI algorithm: {algo_key!r}")
     return out
+
+
+def fit_fmelbo_dyn_cavi(
+    cls: Any,
+    Y: np.ndarray,
+    T_max: int,
+    model_kw: Dict[str, Any],
+    fit_kw: Dict[str, Any],
+    a0: float = 1.0,
+    b0: float = 0.3,
+    alpha_lambda_prior: float = 1.0,
+    alpha_pi_prior: float = 4.0,
+    beta_pi_prior: float = 3.0,
+):
+    """Fit fixed-k0 dynamic finite mixtures for k0 = 1..T_max and select via BNB + ELBO.
+
+    Returns ``(best_model, best_k, best_score, t_total, elbos, q_K)``.
+    """
+    T_max = int(T_max)
+    raw_lp = betanbinom.logpmf(
+        np.arange(T_max, dtype=int),
+        alpha_lambda_prior,
+        alpha_pi_prior,
+        beta_pi_prior,
+    )
+    bnb_lp = raw_lp - logsumexp(raw_lp)
+    elbos = np.empty(T_max, dtype=float)
+    best_score = -np.inf
+    best_model = None
+    best_k = -1
+    t_total = 0.0
+    for k0 in range(1, T_max + 1):
+        t0 = time.perf_counter()
+        m = cls(
+            Y,
+            T=k0,
+            a0=a0,
+            b0=b0,
+            alpha_lambda_prior=alpha_lambda_prior,
+            alpha_pi_prior=alpha_pi_prior,
+            beta_pi_prior=beta_pi_prior,
+            sort_atoms=False,
+            keep_r_tol=0.0,
+            **model_kw,
+        )
+        m.fit(qk_warmup=0, sort_until=0, tol_mode="abs", verbose=False, **fit_kw)
+        t_total += time.perf_counter() - t0
+        Lk = float(m.compute_elbo()[0])
+        elbos[k0 - 1] = Lk
+        score = float(bnb_lp[k0 - 1] + Lk)
+        if score > best_score:
+            best_score = score
+            best_model = m
+            best_k = k0
+        else:
+            del m
+    lpost = bnb_lp + elbos
+    q_K = np.exp(lpost - logsumexp(lpost))
+    return best_model, best_k, best_score, t_total, elbos, q_K

@@ -28,10 +28,16 @@ from sklearn.metrics import (
 
 from dynmfm_vi.baselines import DPMixtureCAVI_Categorical, FiniteMixtureCAVI_Categorical
 from dynmfm_vi.families.categorical import encode_categorical_onehot
-from dynmfm_vi.mfm import CAVI_MFM_Categorical
+from dynmfm_vi.mfm import CAVI_MFM_Categorical, FixedDynCAVI_Categorical
 from dynmfm_vi.samplers.r_bridge import R_LCA_RUNNER, find_rscript
 from dynmfm_vi.tied_mfm import CAVI_TiedMFM_Categorical
-from experiments.common import DATA_DIR, OUTPUTS_DIR, pad_pmf as _pad_pmf, write_dat_and_csv as _write_dat_and_csv
+from experiments.common import (
+    DATA_DIR,
+    OUTPUTS_DIR,
+    fit_fmelbo_dyn_cavi,
+    pad_pmf as _pad_pmf,
+    write_dat_and_csv as _write_dat_and_csv,
+)
 
 
 def _score(row: dict, key: str, z_true: np.ndarray, z_pred: np.ndarray,
@@ -117,23 +123,19 @@ def _one_zoo_vi_trial(args_tuple):
         if "q_K" in ps:
             pmfs[f"{key}_qK"] = _pad_pmf(ps["q_K"], T).tolist()
 
-    # FM-ELBO across k=1..T
-    elbos, cands, t_fm = np.empty(T), [], 0.0
-    for k in range(1, T + 1):
-        t1 = time.perf_counter()
-        mk = FiniteMixtureCAVI_Categorical(
-            Y_oh, T=k, alpha0=1.0 * k, cat_sizes=cat_sizes, a_dir0=cfg["a_dir0"],
-            init=cfg["init"], random_state=seed
-        ).fit(max_iter=cfg["max_iter"], tol=cfg["tol"], n_restarts=cfg["restarts"])
-        t_fm += time.perf_counter() - t1
-        elbos[k - 1] = float(mk.elbo()[0])
-        cands.append(mk)
-    lp = betanbinom.logpmf(np.arange(T), 1.0, 4.0, 3.0)
-    lpost = (lp - logsumexp(lp)) + elbos
-    best_m = cands[int(np.argmax(lpost))]
+    # FM-ELBO-Dyn across k=1..T
+    best_m, _, _, t_fm, _, q_K_f = fit_fmelbo_dyn_cavi(
+        FixedDynCAVI_Categorical,
+        Y_oh,
+        T,
+        dict(cat_sizes=cat_sizes, a_dir0=cfg["a_dir0"], init=cfg["init"], random_state=seed),
+        dict(max_iter=cfg["max_iter"], tol=cfg["tol"], n_restarts=cfg["restarts"]),
+        a0=1.0,
+        b0=0.3,
+    )
     ps_f = best_m.posterior_summaries(n_samples=cfg["n_mc_samples"], seed=seed)
     _score(row, "FMELBO", y_true, ps_f["assignments"], ps_f["E_K_plus"], int(ps_f["K_plus_mode"]), K_true, t_fm)
-    pmfs["FMELBO_qK"] = np.exp(lpost - logsumexp(lpost)).tolist()
+    pmfs["FMELBO_qK"] = _pad_pmf(q_K_f, T).tolist()
     pmfs["FMELBO_qKp"] = _pad_pmf(ps_f["K_plus_pmf"], T).tolist()
 
     return row, pmfs

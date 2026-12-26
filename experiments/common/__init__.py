@@ -3,6 +3,7 @@
 from .cavi_runners import (
     CAVI_ALGO_CHOICES,
     CAVI_INIT_CHOICES,
+    fit_fmelbo_dyn_cavi,
     format_categorical_method_name,
     format_gaussian_method_name,
     run_categorical_cavi_methods,
@@ -76,6 +77,7 @@ __all__ = [
     "extract_cavi_baseline_dict",
     "extract_cavi_params",
     "extract_elbo_history",
+    "fit_fmelbo_dyn_cavi",
     "format_categorical_method_name",
     "format_gaussian_method_name",
     "generate_hetero8",

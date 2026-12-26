@@ -7,7 +7,7 @@ Runs two complementary, 100%-fair CAVI benchmarks on full 6-class Statlog SOIL
   2. SOIL-GaussIndep (companion + MCMC): center4_yj, IndependentNormalWishartAtoms (sG=8) + Python TS
 
 Stages:
-  3A : 10-trial CAVI benchmark (MFM_shared, MFM_sep, DP, SFM01, SFM1, FMELBO) for SOIL-StudentTIndep
+  3A : 10-trial CAVI benchmark (MFM_shared, MFM_sep, DP, SFM01, SFM1, FM-ELBO-Dyn) for SOIL-StudentTIndep
   3B : 10-trial CAVI benchmark + 5-trial pure-Python TS for SOIL-GaussIndep
   3C : Truncation invariance (T in {15,20,25,30}) & StudentTIndep prior sensitivity (sG, df)
   3D : Export .csv / .dat / .json / .tex tables and 5 publication figures (.png)
@@ -55,11 +55,16 @@ from dynmfm_vi.baselines import (
     FiniteMixtureCAVI_GaussianIndep,
     FiniteMixtureCAVI_StudentTIndep,
 )
-from dynmfm_vi.mfm import CAVI_MFM_GaussianIndep, CAVI_MFM_StudentTIndep
+from dynmfm_vi.mfm import (
+    CAVI_MFM_GaussianIndep,
+    CAVI_MFM_StudentTIndep,
+    FixedDynCAVI_GaussianIndep,
+    FixedDynCAVI_StudentTIndep,
+)
 from dynmfm_vi.samplers.postprocess import postprocess_ts
 from dynmfm_vi.samplers.ts_python import TelescopingSamplerDynMFM
 from dynmfm_vi.tied_mfm import CAVI_TiedMFM_GaussianIndep, CAVI_TiedMFM_StudentTIndep
-from experiments.common import DATA_DIR, OUTPUTS_DIR
+from experiments.common import DATA_DIR, OUTPUTS_DIR, fit_fmelbo_dyn_cavi
 
 OUT_DIR = OUTPUTS_DIR / "soil_cavi"
 DATA_OUT_DIR = OUT_DIR / "Data"
@@ -194,6 +199,7 @@ def _run_cavi_trial(args_tuple) -> tuple[dict, dict]:
         cls_mfm_sp = CAVI_MFM_StudentTIndep
         cls_dp = DPMixtureCAVI_StudentTIndep
         cls_sfm = FiniteMixtureCAVI_StudentTIndep
+        cls_fdyn = FixedDynCAVI_StudentTIndep
         fam_kw = dict(df=df_val)
     elif anchor == "gauss":
         Y_fit, y_fit, Y_held, y_held = load_soil_split("yj")
@@ -202,6 +208,7 @@ def _run_cavi_trial(args_tuple) -> tuple[dict, dict]:
         cls_mfm_sp = CAVI_MFM_GaussianIndep
         cls_dp = DPMixtureCAVI_GaussianIndep
         cls_sfm = FiniteMixtureCAVI_GaussianIndep
+        cls_fdyn = FixedDynCAVI_GaussianIndep
         fam_kw = {}
     else:
         raise ValueError(anchor)
@@ -231,26 +238,18 @@ def _run_cavi_trial(args_tuple) -> tuple[dict, dict]:
         if "q_K" in p_d:
             pmfs[f"{key}_qK"] = p_d["q_K"]
 
-    # FM-ELBO across k = 1..T
-    elbos = np.empty(T, dtype=float)
-    cands = []
-    t_fm = 0.0
-    for k in range(1, T + 1):
-        t1 = time.perf_counter()
-        ckw = dict(common)
-        ckw["T"] = k
-        mk = cls_sfm(Y_fit, **ckw, alpha0=1.0 * k).fit(max_iter=MAX_ITER, tol=TOL, n_restarts=N_RESTARTS, verbose=False)
-        t_fm += time.perf_counter() - t1
-        elbos[k - 1] = float(mk.elbo()[0])
-        cands.append(mk)
-    lp = betanbinom.logpmf(np.arange(T, dtype=int), 1.0, 4.0, 3.0)
-    lpost = (lp - logsumexp(lp)) + elbos
-    best_mk = cands[int(np.argmax(lpost))]
+    # FM-ELBO-Dyn across k = 1..T
+    fd_kw = {k: v for k, v in common.items() if k != "T"}
+    best_mk, _, _, t_fm, _, q_K_f = fit_fmelbo_dyn_cavi(
+        cls_fdyn, Y_fit, T, fd_kw,
+        dict(max_iter=MAX_ITER, tol=TOL, n_restarts=N_RESTARTS),
+        a0=A0, b0=B0,
+    )
     met_f, pf_d = _eval_model(best_mk, t_fm, Y_held, y_fit, y_held, seed, T)
     for k, v in met_f.items():
         row[f"FMELBO_{k}"] = v
     pmfs["FMELBO_qKp"] = pf_d["q_Kplus"]
-    pmfs["FMELBO_qK"] = np.exp(lpost - logsumexp(lpost)).tolist()
+    pmfs["FMELBO_qK"] = _pad_pmf(q_K_f, T).tolist()
     return row, pmfs
 
 
@@ -332,7 +331,7 @@ def _run_10trial_cavi(anchor: str, ckpt_path: Path, workers: int) -> dict:
                     f"  [{anchor}] tr={tr_id}/10 | MFM_sh: K+={row['MFM_shared_Kplus']:.2f} ARI={row['MFM_shared_ARI']:.3f} | "
                     f"DP: K+={row['DP_Kplus']:.2f} ARI={row['DP_ARI']:.3f} | "
                     f"SFM01: K+={row['SFM01_Kplus']:.2f} ARI={row['SFM01_ARI']:.3f} | "
-                    f"FMELBO: K+={row['FMELBO_Kplus']:.2f} ARI={row['FMELBO_ARI']:.3f}",
+                    f"FM-ELBO-Dyn: K+={row['FMELBO_Kplus']:.2f} ARI={row['FMELBO_ARI']:.3f}",
                     flush=True,
                 )
     rows_sorted = [done_trials[k] for k in sorted(done_trials)]
@@ -509,7 +508,7 @@ def _make_latex_table(sum_st: pd.DataFrame, sum_g: pd.DataFrame) -> str:
         "DP": r"DP-CAVI",
         "SFM01": r"SFM-CAVI ($e_0 = 0.01$)",
         "SFM1": r"SFM-CAVI ($e_0 = 1.0$)",
-        "FMELBO": r"FM-ELBO",
+        "FMELBO": r"FM-ELBO-Dyn",
     }
     lines = [
         r"\begin{table}[h!]",
@@ -646,7 +645,7 @@ def run_stage_3D():
     }
     labels = {
         "MFM_shared": "MFM-CAVI (shared)", "MFM_sep": "MFM-CAVI (untied)", "TS": "TS (Python)",
-        "DP": "DP-CAVI", "SFM01": "SFM (e0=0.01)", "SFM1": "SFM (e0=1.0)", "FMELBO": "FM-ELBO",
+        "DP": "DP-CAVI", "SFM01": "SFM (e0=0.01)", "SFM1": "SFM (e0=1.0)", "FMELBO": "FM-ELBO-Dyn",
     }
 
     # Fig 1: K+ and K PMFs

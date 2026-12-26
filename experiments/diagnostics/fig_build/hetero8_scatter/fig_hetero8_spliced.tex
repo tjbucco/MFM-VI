@@ -1,0 +1,15 @@
+\documentclass[border=0pt]{standalone}
+\usepackage{graphicx}
+\usepackage{tikz}
+\newlength{\origH}
+\begin{document}
+\settoheight{\origH}{\includegraphics{orig_hetero8.pdf}}%
+\begin{tikzpicture}
+    \node[anchor=south west, inner sep=0pt] (orig) at (0,0) {\includegraphics{orig_hetero8.pdf}};
+    \begin{scope}[x={(orig.south east)}, y={(orig.north west)}]
+        \fill[white] (0.514, 0.08) rectangle (0.674, 0.87);
+        \node[anchor=base, inner sep=0pt, font=\scriptsize] at (0.594, 0.785) {$K_+{=}10.0$, ARI${=}0.98$};
+        \node[anchor=south, inner sep=0pt] at (0.594, 0.122) {\includegraphics[height=0.625\origH]{dp_panel.pdf}};
+    \end{scope}
+\end{tikzpicture}
+\end{document}

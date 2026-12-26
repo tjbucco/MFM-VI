@@ -651,8 +651,8 @@ class DPWeights:
         self._full_initialize(self.random_state)
 
     def _init_weights_prior(self):
-        self.gamma1_hat = np.ones(self.T - 1)
-        self.gamma2_hat = np.ones(self.T - 1)
+        self.gamma1_hat = np.ones(self.T - 1, dtype=float)
+        self.gamma2_hat = np.arange(self.T - 1, 0, -1, dtype=float)
         self.s1_hat, self.s2_hat = self.s1, self.s2
 
     def _stick_params(self, Nk):

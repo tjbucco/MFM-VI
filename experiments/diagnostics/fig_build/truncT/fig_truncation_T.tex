@@ -1,0 +1,120 @@
+\documentclass[border=2pt]{standalone}
+\usepackage{amsmath,amsfonts,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+\usepackage{array}
+\usepackage[caption=false,font=normalsize,labelfont=sf,textfont=sf]{subfig}
+\usepackage{textcomp}
+\usepackage{enumitem}
+\usepackage{stfloats}
+\usepackage{url}
+\usepackage{verbatim}
+\usepackage{cite}
+\usepackage{graphicx}
+\newcommand{\indep}{\rotatebox[origin=c]{90}{$\models$}}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{pdfpages}
+\usepackage{tikz}
+\usetikzlibrary{shadows}
+\usetikzlibrary{intersections}
+\usetikzlibrary{shapes}
+\usetikzlibrary{patterns}
+\usetikzlibrary{arrows}
+\usetikzlibrary{calc,patterns,angles,quotes}
+\IfFileExists{macro_preamble.tex}{\input{macro_preamble.tex}}{}
+\newcommand{\ist}{\hspace*{.3mm}}
+
+\begin{document}
+\scalebox{1}{
+        \begin{tikzpicture}
+            \begin{axis}[
+                name=kplus_panel,
+                ymin=0,
+                ymax=36,
+                xmin=12,
+                xmax=83,
+                xtick={15, 25, 40, 60, 80},
+                height=5.6cm,
+                width=7.4cm,
+                xlabel={\normalsize Truncation ceiling $T$},
+                ylabel={\normalsize $\mathbb{E}[K_+]$},
+                ylabel style={yshift=-0.15cm},
+                ]
+                \addplot [solid, mark=*, mark size=1.6pt, red, line width=1.1pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{MFM_untied_Kplus}, y error=MFM_untied_Kplus_sd] {truncation_T.dat}; \label{plot:mfm}
+                \addplot [dashed, mark=pentagon*, mark size=1.6pt, teal!85!black, line width=1.0pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{MFM_Kplus}, y error=MFM_Kplus_sd] {truncation_T.dat}; \label{plot:smfm}
+                \addplot [solid, mark=o, mark size=1.5pt, blue, line width=0.8pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{DP_Kplus}, y error=DP_Kplus_sd] {truncation_T.dat}; \label{plot:dp}
+                \addplot [solid, mark=square, mark size=1.5pt, olive, line width=0.8pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{SFM01_Kplus}, y error=SFM01_Kplus_sd] {truncation_T.dat}; \label{plot:sfm}
+                \addplot [solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{FMELBO_Kplus}, y error=FMELBO_Kplus_sd] {truncation_T.dat}; \label{plot:fmelbo}
+                \addplot [dotted, black, line width=0.9pt] table [x=T, y expr=\thisrow{K_true}] {truncation_T.dat}; \label{plot:truek}
+            \end{axis}
+            \begin{axis}[
+                name=ari_panel,
+                at={(kplus_panel.south east)},
+                xshift=1.8cm,
+                anchor=south west,
+                ymin=0.45,
+                ymax=0.80,
+                xmin=12,
+                xmax=83,
+                xtick={15, 25, 40, 60, 80},
+                height=5.6cm,
+                width=7.4cm,
+                xlabel={\normalsize Truncation ceiling $T$},
+                ylabel={\normalsize ARI},
+                ylabel style={yshift=-0.15cm},
+                ]
+                \addplot [solid, mark=*, mark size=1.6pt, red, line width=1.1pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{MFM_untied_ARI}, y error=MFM_untied_ARI_sd] {truncation_T.dat};
+                \addplot [dashed, mark=pentagon*, mark size=1.6pt, teal!85!black, line width=1.0pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{MFM_ARI}, y error=MFM_ARI_sd] {truncation_T.dat};
+                \addplot [solid, mark=o, mark size=1.5pt, blue, line width=0.8pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{DP_ARI}, y error=DP_ARI_sd] {truncation_T.dat};
+                \addplot [solid, mark=square, mark size=1.5pt, olive, line width=0.8pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{SFM01_ARI}, y error=SFM01_ARI_sd] {truncation_T.dat};
+                \addplot [solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={solid}, error bars/.cd, y dir=both, y explicit] table [x=T, y expr=\thisrow{FMELBO_ARI}, y error=FMELBO_ARI_sd] {truncation_T.dat};
+            \end{axis}
+            \begin{axis}[
+                name=time_panel,
+                at={(ari_panel.south east)},
+                xshift=1.8cm,
+                anchor=south west,
+                ymode=log,
+                ymin=21.37,
+                ymax=1.306e+04,
+                xmin=12,
+                xmax=83,
+                xtick={15, 25, 40, 60, 80},
+                height=5.6cm,
+                width=7.4cm,
+                xlabel={\normalsize Truncation ceiling $T$},
+                ylabel={\normalsize Wall-clock runtime (s)},
+                ylabel style={yshift=-0.15cm},
+                ]
+                \addplot [solid, mark=*, mark size=1.6pt, red, line width=1.1pt, mark options={solid}, error bars/.cd, y dir=plus, y explicit] table [x=T, y expr=\thisrow{MFM_untied_time}, y error=MFM_untied_time_sd] {truncation_T.dat};
+                \addplot [dashed, mark=pentagon*, mark size=1.6pt, teal!85!black, line width=1.0pt, mark options={solid}, error bars/.cd, y dir=plus, y explicit] table [x=T, y expr=\thisrow{MFM_time}, y error=MFM_time_sd] {truncation_T.dat};
+                \addplot [solid, mark=o, mark size=1.5pt, blue, line width=0.8pt, mark options={solid}, error bars/.cd, y dir=plus, y explicit] table [x=T, y expr=\thisrow{DP_time}, y error=DP_time_sd] {truncation_T.dat};
+                \addplot [solid, mark=square, mark size=1.5pt, olive, line width=0.8pt, mark options={solid}, error bars/.cd, y dir=plus, y explicit] table [x=T, y expr=\thisrow{SFM01_time}, y error=SFM01_time_sd] {truncation_T.dat};
+                \addplot [solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={solid}, error bars/.cd, y dir=plus, y explicit] table [x=T, y expr=\thisrow{FMELBO_time}, y error=FMELBO_time_sd] {truncation_T.dat};
+            \end{axis}
+            \path let \p1=(kplus_panel.north west), \p2=(time_panel.north east) in
+            node[
+            draw,
+            fill=white,
+            line width=0.4pt,
+            anchor=south west,
+            inner xsep=10pt,
+            inner ysep=4pt,
+            text width={(\x2)-(\x1)-20.4pt},
+            font=\footnotesize,
+            ] at ($(kplus_panel.north west)+(0,0.4cm)$) {%
+                \makebox[\linewidth][s]{%
+                    \mbox{\ref{plot:mfm}\hspace{3pt}\textcolor{red}{\textbf{MFM-SVI}}}\hfill%
+                    \mbox{\ref{plot:smfm}\hspace{3pt}\textcolor{teal!85!black}{\textbf{sMFM-SVI}}}\hfill%
+                    \mbox{\ref{plot:dp}\hspace{3pt}DP-SVI}\hfill%
+                    \mbox{\ref{plot:sfm}\hspace{3pt}SFM-SVI}\hfill%
+                    \mbox{\ref{plot:fmelbo}\hspace{3pt}FM-ELBO-SVI}\hfill%
+                    \mbox{\ref{plot:truek}\hspace{3pt}True $K=10$}%
+                }%
+            };
+        \end{tikzpicture}
+    }
+\end{document}

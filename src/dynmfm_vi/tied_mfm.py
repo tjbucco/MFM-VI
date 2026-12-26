@@ -302,7 +302,7 @@ class _TiedMFMCore:
     # =================================================================
     # SVI iteration
     # =================================================================
-    def _svi_iteration(self, idx, rho, update_qK=True, qk_temp=1.0, do_sort=None):
+    def _svi_iteration(self, idx, rho, update_qK=True, qk_temp=1.0, do_sort=None, elbo_gated_sort=True):
         Yb = self.Y[idx]
         scale = self.N / idx.size
         act = self.active
@@ -332,9 +332,84 @@ class _TiedMFMCore:
             self.pi = np.exp(self.log_pi)
 
         sort_flag = self.sort_atoms if do_sort is None else bool(do_sort)
-        if sort_flag:
+        if sort_flag and not elbo_gated_sort:
             self._reorder_atoms()
         self._update_q_alpha_eta()
+        if sort_flag and elbo_gated_sort:
+            self._reorder_atoms_elbo_gated_svi(Yb, scale, update_qK=update_qK, qk_temp=qk_temp)
+
+    def _elbo_from_ell_sum_base(self, ell_sum, scale=1.0):
+        _, _, S, H = self._prefix()
+        act = self.active
+        F = self._F_tilde(S, H) + scale * ell_sum
+        pos = act & (self.pi > 0.0)
+        elbo = np.sum(self.pi[pos] * (self.log_pT_K[pos] + F[pos]))
+        elbo -= np.sum(xlogy(self.pi[act], self.pi[act]))
+        elbo -= self._gamma_kl() + self._kl_atoms().sum() + self._kl_hyperprior()
+        elbo += getattr(self, "_log_prior_kappa", lambda: 0.0)()
+        return float(elbo)
+
+    def _save_sort_snapshot(self):
+        snap = dict(
+            pi=self.pi.copy(),
+            log_pi=self.log_pi.copy(),
+            a=self.a.copy(),
+            a_eta_hat=self.a_eta_hat,
+            b_eta_hat=self.b_eta_hat,
+            alpha_bar=self.alpha_bar,
+            _E_K_plus=getattr(self, "_E_K_plus", float("nan")),
+            _o_k=self._o_k.copy() if hasattr(self, "_o_k") else None,
+            _cavi_cache=getattr(self, "_cavi_cache", None),
+        )
+        for k in self._atom_params:
+            snap[k] = np.copy(getattr(self, k))
+        if hasattr(self, "_atom_id"):
+            snap["_atom_id"] = self._atom_id.copy()
+        return snap
+
+    def _restore_sort_snapshot(self, snap):
+        for k, v in snap.items():
+            setattr(self, k, v)
+        self._invalidate_atoms()
+
+    def _reorder_atoms_elbo_gated_svi(self, Yb, scale, update_qK=True, qk_temp=1.0):
+        order = np.argsort(-self.mixture_weights(), kind="stable")
+        if np.array_equal(order, np.arange(self.T)):
+            return False
+        self._sort_proposals = getattr(self, "_sort_proposals", 0) + 1
+        E_b = self._expected_log_lik(Yb)
+        out_cur = self._local(E_b, want_w=False, want_kplus=False)
+        L_curr = self._elbo_from_ell_sum_base(out_cur["ell_sum"], scale)
+        snap = self._save_sort_snapshot()
+
+        for name in self._atom_params:
+            setattr(self, name, getattr(self, name)[order])
+        self.a = self.a[order]
+        if hasattr(self, "_atom_id"):
+            self._atom_id = self._atom_id[order]
+        self._invalidate_atoms()
+        self._update_q_alpha_eta()
+        E_sorted = E_b[:, order]
+        out_prop = self._local(E_sorted, want_w=False, want_kplus=False)
+        if update_qK:
+            _, _, S, H = self._prefix()
+            act = self.active
+            phi = np.full(self.T, -np.inf)
+            if qk_temp == 1.0:
+                phi[act] = (self.log_pT_K + self._F_tilde(S, H) + scale * out_prop["ell_sum"])[act]
+            else:
+                phi[act] = (
+                    self.log_pT_K
+                    + float(qk_temp) * (self._F_tilde(S, H) + scale * out_prop["ell_sum"])
+                )[act]
+            self.log_pi = phi - logsumexp(phi[act])
+            self.pi = np.exp(self.log_pi)
+        L_prop = self._elbo_from_ell_sum_base(out_prop["ell_sum"], scale)
+        if np.isfinite(L_prop) and L_prop >= L_curr:
+            self._sort_accepts = getattr(self, "_sort_accepts", 0) + 1
+            return True
+        self._restore_sort_snapshot(snap)
+        return False
 
     def mixture_weights(self):
         """Marginal weight of atom k: sum_{kappa>=k} pi_kappa E[eta_{kappa,k}]
@@ -517,6 +592,7 @@ class _TiedMFMCore:
             prune_pi_after=None, prune_pi_every=0, prune_pi_tol=1e-3,
             qk_warmup=3, qk_warmup_mode="uniform",
             sort_every=1, sort_after=None, sort_until=25,
+            elbo_gated_sort=True,
             shared_elbo_idx=True, use_k_schedule=False,
             verbose=False, callback=None, callback_every=0, batch_order=None):
         """Pruning schedule is in iterations; express it in epochs from the
@@ -569,7 +645,8 @@ class _TiedMFMCore:
                 if qk_warmup > 0 and it == qk_warmup and can_sort:
                     do_sort = True
                 self._svi_iteration(
-                    idx, rho, update_qK=update_qK, qk_temp=qk_temp, do_sort=do_sort
+                    idx, rho, update_qK=update_qK, qk_temp=qk_temp,
+                    do_sort=do_sort, elbo_gated_sort=elbo_gated_sort,
                 )
                 if qk_warmup > 0 and it == qk_warmup:
                     self._finish_qk_warmup_qK(qk_warmup_mode)
@@ -777,7 +854,31 @@ class _CAVITiedMFMCore(_TiedMFMCore):
         a_out[active_idx] = np.exp(np.clip(u_best, -20.0, 25.0))
         return a_out
 
-    def _cavi_iteration(self, damping=1.0, update_qK=True, qk_temp=1.0, do_sort=None, a_update="approx"):
+    def _reorder_atoms_elbo_gated_cavi(self, E_curr, out_curr, L_curr, update_qK=True, damping=1.0, qk_temp=1.0):
+        order = np.argsort(-self.mixture_weights(), kind="stable")
+        if np.array_equal(order, np.arange(self.T)):
+            return False, E_curr, out_curr, L_curr
+        self._sort_proposals = getattr(self, "_sort_proposals", 0) + 1
+        snap = self._save_sort_snapshot()
+        for name in self._atom_params:
+            setattr(self, name, getattr(self, name)[order])
+        self.a = self.a[order]
+        if hasattr(self, "_atom_id"):
+            self._atom_id = self._atom_id[order]
+        self._invalidate_atoms()
+        self._update_q_alpha_eta()
+        E_sorted = E_curr[:, order]
+        out_prop = self._local(E_sorted, want_w=False, want_kplus=False)
+        if update_qK:
+            self._update_qK_from_local(out_prop["ell_sum"], damping=damping, qk_temp=qk_temp)
+        L_prop = self._elbo_from_ell_sum(out_prop["ell_sum"])
+        if np.isfinite(L_prop) and L_prop >= L_curr:
+            self._sort_accepts = getattr(self, "_sort_accepts", 0) + 1
+            return True, E_sorted, out_prop, L_prop
+        self._restore_sort_snapshot(snap)
+        return False, E_curr, out_curr, L_curr
+
+    def _cavi_iteration(self, damping=1.0, update_qK=True, qk_temp=1.0, do_sort=None, a_update="approx", elbo_gated_sort=True):
         damping = float(damping)
         if not (0.0 < damping <= 1.0):
             raise ValueError("damping must satisfy 0 < damping <= 1.")
@@ -806,7 +907,7 @@ class _CAVITiedMFMCore(_TiedMFMCore):
             self.a = (1.0 - damping) * self.a + damping * a_check
 
         sort_flag = self.sort_atoms if do_sort is None else bool(do_sort)
-        if sort_flag:
+        if sort_flag and not elbo_gated_sort:
             self._reorder_atoms()
 
         # Concentration parameter q(alpha_eta) update
@@ -820,13 +921,19 @@ class _CAVITiedMFMCore(_TiedMFMCore):
         if update_qK:
             self._update_qK_from_local(out_new["ell_sum"], damping=damping, qk_temp=qk_temp)
 
+        L_cur = self._elbo_from_ell_sum(out_new["ell_sum"])
+        if sort_flag and elbo_gated_sort:
+            _, E_new, out_new, L_cur = self._reorder_atoms_elbo_gated_cavi(
+                E_new, out_new, L_cur, update_qK=update_qK, damping=damping, qk_temp=qk_temp,
+            )
+
         kp, o_k = self._kplus_from_sL(out_new["s"], out_new["L"])
         self._cavi_cache = dict(
             E=E_new, s=out_new["s"], L=out_new["L"], ell_sum=out_new["ell_sum"]
         )
         self._E_K_plus = kp
         self._o_k = o_k
-        return self._elbo_from_ell_sum(out_new["ell_sum"]), kp
+        return L_cur, kp
 
     def fit(
         self,
@@ -847,7 +954,8 @@ class _CAVITiedMFMCore(_TiedMFMCore):
         qk_warmup_mode="uniform",
         sort_every=1,
         sort_after=None,
-        sort_until=25,
+        sort_until=5,
+        elbo_gated_sort=True,
         shared_elbo_idx=True,
         use_k_schedule=False,
         verbose=False,
@@ -921,7 +1029,7 @@ class _CAVITiedMFMCore(_TiedMFMCore):
                     do_sort = True
                 L, kp = self._cavi_iteration(
                     damping=damping, update_qK=update_qK, qk_temp=qk_temp,
-                    do_sort=do_sort, a_update=a_update,
+                    do_sort=do_sort, a_update=a_update, elbo_gated_sort=elbo_gated_sort,
                 )
                 if qk_warmup > 0 and it == qk_warmup:
                     if self._finish_qk_warmup_qK(qk_warmup_mode):

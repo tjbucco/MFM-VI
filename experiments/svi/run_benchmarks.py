@@ -1,4 +1,4 @@
-"""Unified SVI benchmark driver: MFM-SVI vs. DP-SVI, SFM-SVI, and FM-ELBO."""
+"""Unified SVI benchmark driver: MFM-SVI vs. DP-SVI, SFM-SVI, and FM-ELBO-Dyn."""
 from __future__ import annotations
 
 import os
@@ -36,6 +36,9 @@ from dynmfm_vi.baselines import (
 )
 from dynmfm_vi.families.betabernoulli import sample_kplus
 from dynmfm_vi.mfm import (
+    FixedDynSVI_GaussianIndep,
+    FixedDynSVI_Multinomial,
+    FixedDynSVI_vMF,
     SVI_MFM_GaussianIndep,
     SVI_MFM_Multinomial,
     SVI_MFM_vMF,
@@ -88,7 +91,7 @@ def _stratified_subset(y, total_n, seed=42):
 
 
 def _eval_kplus(model, kind: str, H):
-    if kind == "MFM":
+    if kind == "MFM" or hasattr(model, "_local_step") or hasattr(model, "_local"):
         E = model._expected_log_lik(H)
         o = model._local(E, want_kplus=True)
         kp = float(o["E_K_plus"])
@@ -179,6 +182,77 @@ def _empty_fmelbo_fields(out: dict):
     out["FMELBO_time"] = float("nan")
 
 
+def _run_fmelbo_dyn_svi(
+    cls,
+    Y_tr,
+    T: int,
+    a0: float,
+    b0: float,
+    model_kw: dict,
+    fit_kw: dict,
+    elbo_idx,
+    H_eval,
+    assign_X,
+    y_eval,
+    K_true: int,
+    seed: int,
+    compute_pll: bool = True,
+    chunk_assign: bool = False,
+    record_kappa: bool = False,
+) -> tuple[dict, list[float], list[float]]:
+    """Run exhaustive FM-ELBO-Dyn SVI sweep over k = 1..T under truncated BNB(1, 4, 3)."""
+    fm_fit_kw = dict(fit_kw, elbo_every=0, qk_warmup=0, sort_until=0)
+    bnb_lp = _bnb_log_prior(T)
+    elbos = np.empty(T, dtype=float)
+    best_lp, best_entry, best_r, t_fm = -np.inf, None, None, 0.0
+    best_kappa_hat = None
+    for k in range(1, T + 1):
+        mt0 = time.perf_counter()
+        mk = cls(Y_tr, T=k, a0=a0, b0=b0, **model_kw).fit(**fm_fit_kw)
+        t_fm += time.perf_counter() - mt0
+        L_k, _ = mk.compute_elbo(elbo_idx)
+        elbos[k - 1] = float(L_k)
+        lp_k = float(bnb_lp[k - 1] + L_k)
+        if lp_k > best_lp:
+            best_lp = lp_k
+            E_eval = mk._expected_log_lik(H_eval)
+            kp_e = float(mk._local_step(E_eval, want_kplus=True)["E_K_plus"])
+            z_e = _chunked_assign(mk, assign_X, chunk_size=10000) if chunk_assign else mk.assign(assign_X)
+            pll_e = float(mk.predictive_log_lik(H_eval)) if compute_pll else None
+            if record_kappa:
+                best_kappa_hat = float(mk.kappa_hat[0])
+            best_r = mk._resp_for(E_eval, k)
+            best_entry = (
+                int(k),
+                kp_e,
+                float(adjusted_rand_score(y_eval, z_e)),
+                float(adjusted_mutual_info_score(y_eval, z_e)),
+                float(normalized_mutual_info_score(y_eval, z_e)),
+                pll_e,
+            )
+        del mk
+        gc.collect()
+
+    log_post = bnb_lp + elbos
+    qK_list = np.exp(log_post - logsumexp(log_post)).tolist()
+    qKp_list = _kplus_pmf_from_resp(best_r, T, seed=seed)
+    k_hat, kp_e, ari_e, ami_e, nmi_e, pll_e = best_entry
+    fields = dict(
+        FMELBO_Kplus=float(kp_e),
+        FMELBO_mode=int(k_hat),
+        FMELBO_exact=int(int(round(kp_e)) == K_true),
+        FMELBO_ARI=ari_e,
+        FMELBO_AMI=ami_e,
+        FMELBO_NMI=nmi_e,
+        FMELBO_time=float(t_fm),
+    )
+    if compute_pll:
+        fields["FMELBO_PLL"] = float(pll_e)
+    if record_kappa and best_kappa_hat is not None:
+        fields["FMELBO_kappa_hat"] = float(best_kappa_hat)
+    return fields, qK_list, qKp_list
+
+
 # =====================================================================
 # Single-seed workers (legacy PCA-Gaussian)
 # =====================================================================
@@ -243,42 +317,18 @@ def _cifar10_one_seed(args_tuple):
         gc.collect()
 
     if cfg.get("run_baselines", True) and cfg.get("run_fmelbo", True):
-        fm_fit_kw = dict(fit_kw, elbo_every=0)
-        bnb_lp = _bnb_log_prior(T)
-        elbos = np.empty(T, dtype=float)
-        best_lp, best_entry, best_r, t_fm = -np.inf, None, None, 0.0
-        for k in range(1, T + 1):
-            mt0 = time.perf_counter()
-            mk = FiniteMixtureSVI_GaussianIndep(
-                Y_tr, T=k, alpha0=1.0 * k, G0=G0, use_hyperprior=True,
-                init=cfg["init"], init_size=min(cfg["init_size"], len(Y_tr)), random_state=seed,
-            ).fit(**fm_fit_kw)
-            t_fm += time.perf_counter() - mt0
-            L_k, _ = mk.elbo(None)
-            elbos[k - 1] = float(L_k)
-            lp_k = float(bnb_lp[k - 1] + L_k)
-            if lp_k > best_lp:
-                best_lp = lp_k
-                kp_e, _ = kplus(mk, "FMELBO", Y_te)
-                z_e = mk.assign(Y_te)
-                lr_e = mk._log_rho(Y_te)
-                best_r = np.exp(lr_e - logsumexp(lr_e, axis=1, keepdims=True))
-                best_entry = (int(k), float(kp_e), adjusted_rand_score(y_te, z_e),
-                              adjusted_mutual_info_score(y_te, z_e), normalized_mutual_info_score(y_te, z_e))
-            del mk
-            gc.collect()
-
-        log_post = bnb_lp + elbos
-        qks["FMELBO"] = np.exp(log_post - logsumexp(log_post)).tolist()
-        qks["FMELBO_qKp"] = _kplus_pmf_from_resp(best_r, T, seed=seed)
-        k_hat, kp_e, ari_e, ami_e, nmi_e = best_entry
-        out["FMELBO_Kplus"] = kp_e
-        out["FMELBO_mode"] = k_hat
-        out["FMELBO_exact"] = int(int(round(kp_e)) == K_true)
-        out["FMELBO_ARI"] = float(ari_e)
-        out["FMELBO_AMI"] = float(ami_e)
-        out["FMELBO_NMI"] = float(nmi_e)
-        out["FMELBO_time"] = float(t_fm)
+        fm_model_kw = dict(
+            G0=G0, use_hyperprior=True,
+            init=cfg["init"], init_size=min(cfg["init_size"], len(Y_tr)), random_state=seed,
+        )
+        fm_fields, fm_qK, fm_qKp = _run_fmelbo_dyn_svi(
+            FixedDynSVI_GaussianIndep, Y_tr, T, a0, b0, fm_model_kw, fit_kw,
+            elbo_idx=None, H_eval=Y_te, assign_X=Y_te, y_eval=y_te,
+            K_true=K_true, seed=seed, compute_pll=False, chunk_assign=False,
+        )
+        out.update(fm_fields)
+        qks["FMELBO"] = fm_qK
+        qks["FMELBO_qKp"] = fm_qKp
     elif cfg.get("run_baselines", True):
         _empty_fmelbo_fields(out)
 
@@ -354,47 +404,24 @@ def _pendigits_one_seed(args_tuple):
         out[f"{key}_ARI"] = float(adjusted_rand_score(y_held, z))
         out[f"{key}_AMI"] = float(adjusted_mutual_info_score(y_held, z))
         out[f"{key}_NMI"] = float(normalized_mutual_info_score(y_held, z))
+        out[f"{key}_PLL"] = float(m.predictive_log_lik(held))
         out[f"{key}_time"] = float(dt)
         del m
         gc.collect()
 
     if cfg.get("run_baselines", True) and cfg.get("run_fmelbo", True):
-        fm_fit_kw = dict(fit_kw, elbo_every=0)
-        bnb_lp = _bnb_log_prior(T)
-        elbos = np.empty(T, dtype=float)
-        best_lp, best_entry, best_r, t_fm = -np.inf, None, None, 0.0
-        for k in range(1, T + 1):
-            mt0 = time.perf_counter()
-            mk = FiniteMixtureSVI_GaussianIndep(
-                Xp, T=k, alpha0=1.0 * k, G0=G0, use_hyperprior=True,
-                init=cfg["init"], init_size=None, random_state=seed,
-            ).fit(**fm_fit_kw)
-            t_fm += time.perf_counter() - mt0
-            L_k, _ = mk.elbo(None)
-            elbos[k - 1] = float(L_k)
-            lp_k = float(bnb_lp[k - 1] + L_k)
-            if lp_k > best_lp:
-                best_lp = lp_k
-                kp_e, _ = kplus(mk, "FMELBO", held)
-                z_e = mk.assign(held)
-                lr_e = mk._log_rho(held)
-                best_r = np.exp(lr_e - logsumexp(lr_e, axis=1, keepdims=True))
-                best_entry = (int(k), float(kp_e), adjusted_rand_score(y_held, z_e),
-                              adjusted_mutual_info_score(y_held, z_e), normalized_mutual_info_score(y_held, z_e))
-            del mk
-            gc.collect()
-
-        log_post = bnb_lp + elbos
-        qks["FMELBO"] = np.exp(log_post - logsumexp(log_post)).tolist()
-        qks["FMELBO_qKp"] = _kplus_pmf_from_resp(best_r, T, seed=seed)
-        k_hat, kp_e, ari_e, ami_e, nmi_e = best_entry
-        out["FMELBO_Kplus"] = kp_e
-        out["FMELBO_mode"] = k_hat
-        out["FMELBO_exact"] = int(int(round(kp_e)) == K_true)
-        out["FMELBO_ARI"] = float(ari_e)
-        out["FMELBO_AMI"] = float(ami_e)
-        out["FMELBO_NMI"] = float(nmi_e)
-        out["FMELBO_time"] = float(t_fm)
+        fm_model_kw = dict(
+            G0=G0, use_hyperprior=True,
+            init=cfg["init"], init_size=None, random_state=seed,
+        )
+        fm_fields, fm_qK, fm_qKp = _run_fmelbo_dyn_svi(
+            FixedDynSVI_GaussianIndep, Xp, T, a0, b0, fm_model_kw, fit_kw,
+            elbo_idx=None, H_eval=held, assign_X=held, y_eval=y_held,
+            K_true=K_true, seed=seed, compute_pll=True, chunk_assign=False,
+        )
+        out.update(fm_fields)
+        qks["FMELBO"] = fm_qK
+        qks["FMELBO_qKp"] = fm_qKp
     elif cfg.get("run_baselines", True):
         _empty_fmelbo_fields(out)
 
@@ -468,42 +495,18 @@ def _dbpedia14_one_seed(args_tuple):
         gc.collect()
 
     if cfg.get("run_baselines", True) and cfg.get("run_fmelbo", True):
-        fm_fit_kw = dict(fit_kw, elbo_every=0)
-        bnb_lp = _bnb_log_prior(T)
-        elbos = np.empty(T, dtype=float)
-        best_lp, best_entry, best_r, t_fm = -np.inf, None, None, 0.0
-        for k in range(1, T + 1):
-            mt0 = time.perf_counter()
-            mk = FiniteMixtureSVI_GaussianIndep(
-                Y_tr, T=k, alpha0=1.0 * k, G0=G0, use_hyperprior=True,
-                init=cfg["init"], init_size=min(cfg["init_size"], len(Y_tr)), random_state=seed,
-            ).fit(**fm_fit_kw)
-            t_fm += time.perf_counter() - mt0
-            L_k, _ = mk.elbo(elbo_idx_50k)
-            elbos[k - 1] = float(L_k)
-            lp_k = float(bnb_lp[k - 1] + L_k)
-            if lp_k > best_lp:
-                best_lp = lp_k
-                kp_e, _ = kplus(mk, "FMELBO", Y_te_10k)
-                z_e = _chunked_assign(mk, Y_te, chunk_size=10000)
-                lr_e = mk._log_rho(Y_te_10k)
-                best_r = np.exp(lr_e - logsumexp(lr_e, axis=1, keepdims=True))
-                best_entry = (int(k), float(kp_e), adjusted_rand_score(y_te, z_e),
-                              adjusted_mutual_info_score(y_te, z_e), normalized_mutual_info_score(y_te, z_e))
-            del mk
-            gc.collect()
-
-        log_post = bnb_lp + elbos
-        qks["FMELBO"] = np.exp(log_post - logsumexp(log_post)).tolist()
-        qks["FMELBO_qKp"] = _kplus_pmf_from_resp(best_r, T, seed=seed)
-        k_hat, kp_e, ari_e, ami_e, nmi_e = best_entry
-        out["FMELBO_Kplus"] = kp_e
-        out["FMELBO_mode"] = k_hat
-        out["FMELBO_exact"] = int(int(round(kp_e)) == K_true)
-        out["FMELBO_ARI"] = float(ari_e)
-        out["FMELBO_AMI"] = float(ami_e)
-        out["FMELBO_NMI"] = float(nmi_e)
-        out["FMELBO_time"] = float(t_fm)
+        fm_model_kw = dict(
+            G0=G0, use_hyperprior=True,
+            init=cfg["init"], init_size=min(cfg["init_size"], len(Y_tr)), random_state=seed,
+        )
+        fm_fields, fm_qK, fm_qKp = _run_fmelbo_dyn_svi(
+            FixedDynSVI_GaussianIndep, Y_tr, T, a0, b0, fm_model_kw, fit_kw,
+            elbo_idx=elbo_idx_50k, H_eval=Y_te_10k, assign_X=Y_te, y_eval=y_te,
+            K_true=K_true, seed=seed, compute_pll=False, chunk_assign=True,
+        )
+        out.update(fm_fields)
+        qks["FMELBO"] = fm_qK
+        qks["FMELBO_qKp"] = fm_qKp
     elif cfg.get("run_baselines", True):
         _empty_fmelbo_fields(out)
 
@@ -588,48 +591,19 @@ def _ng20_one_seed(args_tuple):
         gc.collect()
 
     if cfg.get("run_baselines", True) and cfg.get("run_fmelbo", False):
-        fm_fit_kw = dict(fit_kw, elbo_every=0)
-        bnb_lp = _bnb_log_prior(T)
-        elbos = np.empty(T, dtype=float)
-        best_lp, best_entry, best_r, t_fm = -np.inf, None, None, 0.0
         elbo_idx = (
             None
             if cfg["elbo_size"] is None or cfg["elbo_size"] >= Y_tr.shape[0]
             else np.random.default_rng(seed).choice(Y_tr.shape[0], size=cfg["elbo_size"], replace=False)
         )
-        for k in range(1, T + 1):
-            mt0 = time.perf_counter()
-            mk = FiniteMixtureSVI_Multinomial(Y_tr, T=k, alpha0=1.0 * k, **common).fit(**fm_fit_kw)
-            t_fm += time.perf_counter() - mt0
-            L_k, _ = mk.elbo(elbo_idx)
-            elbos[k - 1] = float(L_k)
-            lp_k = float(bnb_lp[k - 1] + L_k)
-            if lp_k > best_lp:
-                best_lp = lp_k
-                kp_e, _ = _eval_kplus(mk, "FMELBO", Y_te)
-                z_e = mk.assign(Y_te)
-                lr_e = mk._log_rho(Y_te)
-                best_r = np.exp(lr_e - logsumexp(lr_e, axis=1, keepdims=True))
-                best_entry = (
-                    int(k),
-                    float(kp_e),
-                    adjusted_rand_score(y_te, z_e),
-                    adjusted_mutual_info_score(y_te, z_e),
-                    normalized_mutual_info_score(y_te, z_e),
-                )
-            del mk
-            gc.collect()
-        log_post = bnb_lp + elbos
-        qks["FMELBO"] = np.exp(log_post - logsumexp(log_post)).tolist()
-        qks["FMELBO_qKp"] = _kplus_pmf_from_resp(best_r, T, seed=seed)
-        k_hat, kp_e, ari_e, ami_e, nmi_e = best_entry
-        out["FMELBO_Kplus"] = kp_e
-        out["FMELBO_mode"] = k_hat
-        out["FMELBO_exact"] = int(int(round(kp_e)) == K_true)
-        out["FMELBO_ARI"] = float(ari_e)
-        out["FMELBO_AMI"] = float(ami_e)
-        out["FMELBO_NMI"] = float(nmi_e)
-        out["FMELBO_time"] = float(t_fm)
+        fm_fields, fm_qK, fm_qKp = _run_fmelbo_dyn_svi(
+            FixedDynSVI_Multinomial, Y_tr, T, a0, b0, common, fit_kw,
+            elbo_idx=elbo_idx, H_eval=Y_te, assign_X=Y_te, y_eval=y_te,
+            K_true=K_true, seed=seed, compute_pll=True, chunk_assign=False,
+        )
+        out.update(fm_fields)
+        qks["FMELBO"] = fm_qK
+        qks["FMELBO_qKp"] = fm_qKp
     elif cfg.get("run_baselines", True):
         _empty_fmelbo_fields(out)
 
@@ -709,51 +683,19 @@ def _zhengmix8eq_one_seed(args_tuple):
         gc.collect()
 
     if cfg.get("run_baselines", True) and cfg.get("run_fmelbo", True):
-        fm_fit_kw = dict(fit_kw, elbo_every=0)
-        bnb_lp = _bnb_log_prior(T)
-        elbos = np.empty(T, dtype=float)
-        best_lp, best_entry, best_r, t_fm = -np.inf, None, None, 0.0
         elbo_idx = (
             None
             if cfg["elbo_size"] is None or cfg["elbo_size"] >= Y_tr.shape[0]
             else np.random.default_rng(seed).choice(Y_tr.shape[0], size=cfg["elbo_size"], replace=False)
         )
-        for k in range(1, T + 1):
-            mt0 = time.perf_counter()
-            mk = FiniteMixtureSVI_Multinomial(Y_tr, T=k, alpha0=1.0 * k, **common).fit(**fm_fit_kw)
-            t_fm += time.perf_counter() - mt0
-            L_k, _ = mk.elbo(elbo_idx)
-            elbos[k - 1] = float(L_k)
-            lp_k = float(bnb_lp[k - 1] + L_k)
-            if lp_k > best_lp:
-                best_lp = lp_k
-                kp_e, _ = _eval_kplus(mk, "FMELBO", Y_te)
-                z_e = mk.assign(Y_te)
-                pll_e = float(mk.predictive_log_lik(Y_te))
-                lr_e = mk._log_rho(Y_te)
-                best_r = np.exp(lr_e - logsumexp(lr_e, axis=1, keepdims=True))
-                best_entry = (
-                    int(k),
-                    float(kp_e),
-                    adjusted_rand_score(y_te, z_e),
-                    adjusted_mutual_info_score(y_te, z_e),
-                    normalized_mutual_info_score(y_te, z_e),
-                    pll_e,
-                )
-            del mk
-            gc.collect()
-        log_post = bnb_lp + elbos
-        qks["FMELBO"] = np.exp(log_post - logsumexp(log_post)).tolist()
-        qks["FMELBO_qKp"] = _kplus_pmf_from_resp(best_r, T, seed=seed)
-        k_hat, kp_e, ari_e, ami_e, nmi_e, pll_e = best_entry
-        out["FMELBO_Kplus"] = kp_e
-        out["FMELBO_mode"] = k_hat
-        out["FMELBO_exact"] = int(int(round(kp_e)) == K_true)
-        out["FMELBO_ARI"] = float(ari_e)
-        out["FMELBO_AMI"] = float(ami_e)
-        out["FMELBO_NMI"] = float(nmi_e)
-        out["FMELBO_PLL"] = float(pll_e)
-        out["FMELBO_time"] = float(t_fm)
+        fm_fields, fm_qK, fm_qKp = _run_fmelbo_dyn_svi(
+            FixedDynSVI_Multinomial, Y_tr, T, a0, b0, common, fit_kw,
+            elbo_idx=elbo_idx, H_eval=Y_te, assign_X=Y_te, y_eval=y_te,
+            K_true=K_true, seed=seed, compute_pll=True, chunk_assign=False,
+        )
+        out.update(fm_fields)
+        qks["FMELBO"] = fm_qK
+        qks["FMELBO_qKp"] = fm_qKp
     elif cfg.get("run_baselines", True):
         _empty_fmelbo_fields(out)
 
@@ -889,53 +831,22 @@ def _cifar10_vmf_one_seed(args_tuple):
         gc.collect()
 
     if cfg.get("run_baselines", True) and cfg.get("run_fmelbo", False):
-        fm_fit_kw = dict(fit_kw, elbo_every=0)
-        bnb_lp = _bnb_log_prior(T)
-        elbos = np.empty(T, dtype=float)
-        best_lp, best_entry, best_r, t_fm = -np.inf, None, None, 0.0
         elbo_idx = np.random.default_rng(seed).choice(len(X_tr), size=min(cfg["elbo_size"], len(X_tr)), replace=False)
-        for k in range(1, T + 1):
-            mt0 = time.perf_counter()
-            mk = FiniteMixtureSVI_vMF(
-                X_tr, T=k, alpha0=1.0 * k,
-                init=cfg["init"], init_size=min(cfg["init_size"], len(X_tr)),
-                kappa=float(cfg["kappa"]),
-                learn_shared_kappa=bool(cfg.get("learn_shared_kappa", False)),
-                normalize_input=True, random_state=seed,
-            ).fit(**fm_fit_kw)
-            t_fm += time.perf_counter() - mt0
-            L_k, _ = mk.elbo(elbo_idx)
-            elbos[k - 1] = float(L_k)
-            lp_k = float(bnb_lp[k - 1] + L_k)
-            if lp_k > best_lp:
-                best_lp = lp_k
-                kp_e, _ = _eval_kplus(mk, "FMELBO", X_te)
-                z_e = mk.assign(X_te)
-                pll_e = float(mk.predictive_log_lik(X_te))
-                lr_e = mk._log_rho(X_te)
-                best_r = np.exp(lr_e - logsumexp(lr_e, axis=1, keepdims=True))
-                best_entry = (
-                    int(k),
-                    float(kp_e),
-                    adjusted_rand_score(y_te, z_e),
-                    adjusted_mutual_info_score(y_te, z_e),
-                    normalized_mutual_info_score(y_te, z_e),
-                    pll_e,
-                )
-            del mk
-            gc.collect()
-        log_post = bnb_lp + elbos
-        qks["FMELBO"] = np.exp(log_post - logsumexp(log_post)).tolist()
-        qks["FMELBO_qKp"] = _kplus_pmf_from_resp(best_r, T, seed=seed)
-        k_hat, kp_e, ari_e, ami_e, nmi_e, pll_e = best_entry
-        out["FMELBO_Kplus"] = kp_e
-        out["FMELBO_mode"] = k_hat
-        out["FMELBO_exact"] = int(int(round(kp_e)) == K_true)
-        out["FMELBO_ARI"] = float(ari_e)
-        out["FMELBO_AMI"] = float(ami_e)
-        out["FMELBO_NMI"] = float(nmi_e)
-        out["FMELBO_PLL"] = float(pll_e)
-        out["FMELBO_time"] = float(t_fm)
+        fm_model_kw = dict(
+            init=cfg["init"], init_size=min(cfg["init_size"], len(X_tr)),
+            kappa=float(cfg["kappa"]),
+            learn_shared_kappa=bool(cfg.get("learn_shared_kappa", False)),
+            normalize_input=True, random_state=seed,
+        )
+        fm_fields, fm_qK, fm_qKp = _run_fmelbo_dyn_svi(
+            FixedDynSVI_vMF, X_tr, T, a0, b0, fm_model_kw, fit_kw,
+            elbo_idx=elbo_idx, H_eval=X_te, assign_X=X_te, y_eval=y_te,
+            K_true=K_true, seed=seed, compute_pll=True, chunk_assign=False,
+            record_kappa=bool(cfg.get("learn_shared_kappa", False)),
+        )
+        out.update(fm_fields)
+        qks["FMELBO"] = fm_qK
+        qks["FMELBO_qKp"] = fm_qKp
     elif cfg.get("run_baselines", True):
         _empty_fmelbo_fields(out)
 
@@ -1027,53 +938,22 @@ def _dbpedia14_vmf_one_seed(args_tuple):
         gc.collect()
 
     if cfg.get("run_baselines", True) and cfg.get("run_fmelbo", False):
-        fm_fit_kw = dict(fit_kw, elbo_every=0)
-        bnb_lp = _bnb_log_prior(T)
-        elbos = np.empty(T, dtype=float)
-        best_lp, best_entry, best_r, t_fm = -np.inf, None, None, 0.0
         elbo_idx = np.random.default_rng(seed).choice(len(db_tr), size=min(50000, len(db_tr)), replace=False)
-        for k in range(1, T + 1):
-            mt0 = time.perf_counter()
-            mk = FiniteMixtureSVI_vMF(
-                db_tr, T=k, alpha0=1.0 * k,
-                init=cfg["init"], init_size=min(cfg["init_size"], len(db_tr)),
-                kappa=float(cfg["kappa"]),
-                learn_shared_kappa=bool(cfg.get("learn_shared_kappa", False)),
-                normalize_input=True, random_state=seed,
-            ).fit(**fm_fit_kw)
-            t_fm += time.perf_counter() - mt0
-            L_k, _ = mk.elbo(elbo_idx)
-            elbos[k - 1] = float(L_k)
-            lp_k = float(bnb_lp[k - 1] + L_k)
-            if lp_k > best_lp:
-                best_lp = lp_k
-                kp_e, _ = _eval_kplus(mk, "FMELBO", db_te_10k)
-                z_e = _chunked_assign(mk, db_te, chunk_size=10000)
-                pll_e = float(mk.predictive_log_lik(db_te_10k))
-                lr_e = mk._log_rho(db_te_10k)
-                best_r = np.exp(lr_e - logsumexp(lr_e, axis=1, keepdims=True))
-                best_entry = (
-                    int(k),
-                    float(kp_e),
-                    adjusted_rand_score(y_db, z_e),
-                    adjusted_mutual_info_score(y_db, z_e),
-                    normalized_mutual_info_score(y_db, z_e),
-                    pll_e,
-                )
-            del mk
-            gc.collect()
-        log_post = bnb_lp + elbos
-        qks["FMELBO"] = np.exp(log_post - logsumexp(log_post)).tolist()
-        qks["FMELBO_qKp"] = _kplus_pmf_from_resp(best_r, T, seed=seed)
-        k_hat, kp_e, ari_e, ami_e, nmi_e, pll_e = best_entry
-        out["FMELBO_Kplus"] = kp_e
-        out["FMELBO_mode"] = k_hat
-        out["FMELBO_exact"] = int(int(round(kp_e)) == K_true)
-        out["FMELBO_ARI"] = float(ari_e)
-        out["FMELBO_AMI"] = float(ami_e)
-        out["FMELBO_NMI"] = float(nmi_e)
-        out["FMELBO_PLL"] = float(pll_e)
-        out["FMELBO_time"] = float(t_fm)
+        fm_model_kw = dict(
+            init=cfg["init"], init_size=min(cfg["init_size"], len(db_tr)),
+            kappa=float(cfg["kappa"]),
+            learn_shared_kappa=bool(cfg.get("learn_shared_kappa", False)),
+            normalize_input=True, random_state=seed,
+        )
+        fm_fields, fm_qK, fm_qKp = _run_fmelbo_dyn_svi(
+            FixedDynSVI_vMF, db_tr, T, a0, b0, fm_model_kw, fit_kw,
+            elbo_idx=elbo_idx, H_eval=db_te_10k, assign_X=db_te, y_eval=y_db,
+            K_true=K_true, seed=seed, compute_pll=True, chunk_assign=True,
+            record_kappa=bool(cfg.get("learn_shared_kappa", False)),
+        )
+        out.update(fm_fields)
+        qks["FMELBO"] = fm_qK
+        qks["FMELBO_qKp"] = fm_qKp
     elif cfg.get("run_baselines", True):
         _empty_fmelbo_fields(out)
 
@@ -1125,8 +1005,8 @@ def _format_fmelbo_line(row: dict) -> str:
         return ""
     kp = row.get("FMELBO_Kplus", float("nan"))
     if pd.isna(kp):
-        return " | FMELBO omitted"
-    return f" | FMELBO K+={kp:.2f} ARI={row['FMELBO_ARI']:.3f}"
+        return " | FM-ELBO-Dyn omitted"
+    return f" | FM-ELBO-Dyn K+={kp:.2f} ARI={row['FMELBO_ARI']:.3f}"
 
 
 def _format_svi_seed_line(row: dict, show_ami: bool = False, show_khat: bool = False) -> str:
@@ -1483,9 +1363,9 @@ def parse_args():
     ap.add_argument("--learn_kappa", action="store_true",
                     help="enable shared vMF concentration learning (learn_shared_kappa=True) on vMF benchmarks")
     ap.add_argument("--skip-fmelbo", action="store_true",
-                    help="skip FM-ELBO sweep on legacy PCA-Gaussian benchmarks")
+                    help="skip FM-ELBO-Dyn sweep on legacy PCA-Gaussian and PBMC-8 benchmarks")
     ap.add_argument("--with-new-fmelbo", action="store_true",
-                    help="also run FM-ELBO sweep on ng20 / cifar10_vmf / dbpedia14_vmf")
+                    help="also run FM-ELBO-Dyn sweep on ng20 / cifar10_vmf / dbpedia14_vmf")
     ap.add_argument("--mfm-variant", choices=["tied", "untied"], default="tied",
                     help="MFM Dirichlet variant when running a single variant (default: tied)")
     ap.add_argument("--both-mfm-variants", action="store_true",
@@ -1624,7 +1504,7 @@ def main():
                             f"{m} {r[kp_col]:5.2f}±{r[f'{m}_Kplus_sd']:.2f} ARI={r[f'{m}_ARI']:.3f} ({r[f'{m}_time']:.1f}s)"
                         )
                     elif m == "FMELBO":
-                        parts.append(f"FM-ELBO {r[kp_col]:5.2f} ARI={r['FMELBO_ARI']:.3f} ({r['FMELBO_time']:.1f}s)")
+                        parts.append(f"FM-ELBO-Dyn {r[kp_col]:5.2f} ARI={r['FMELBO_ARI']:.3f} ({r['FMELBO_time']:.1f}s)")
                     else:
                         parts.append(f"{m} {r[kp_col]:5.2f} ARI={r[f'{m}_ARI']:.3f}")
             print("  " + " | ".join(parts))

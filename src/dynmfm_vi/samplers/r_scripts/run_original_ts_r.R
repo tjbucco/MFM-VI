@@ -29,6 +29,8 @@ parse_cli_args <- function(args) {
     thin_pll = 108L,
     sF = 100.0,
     init_kmeans_means = FALSE,
+    psm_out = NULL,
+    alpha_draws_out = NULL,
     quiet = TRUE
   )
   i <- 1L
@@ -55,7 +57,7 @@ parse_cli_args <- function(args) {
       } else if (name %in% c("burnin_frac", "sF", "sf")) {
         out$sF <- if (name %in% c("sF", "sf")) as.numeric(val) else out$sF
         if (name == "burnin_frac") out[[name]] <- as.numeric(val)
-      } else if (name %in% c("train", "test", "out")) {
+      } else if (name %in% c("train", "test", "out", "psm_out", "alpha_draws_out")) {
         out[[name]] <- val
       } else {
         stop(paste("Unknown argument:", key))
@@ -350,6 +352,29 @@ main <- function() {
     }
     log_pred <- apply(log_pred_draws, 2L, log_sum_exp) - log(M)
     pred_log_lik <- mean(log_pred)
+  }
+
+  # Optional exact PSM and alpha posterior draws output
+  if (!is.null(cfg$psm_out) && nzchar(cfg$psm_out)) {
+    psm <- matrix(0.0, nrow = T_obs, ncol = T_obs)
+    for (g in seq_len(n_post)) {
+      s_g <- as.integer(S[[post[g]]])
+      k_max_g <- max(s_g)
+      Z_g <- matrix(0.0, nrow = T_obs, ncol = k_max_g)
+      Z_g[cbind(seq_len(T_obs), s_g)] <- 1.0
+      psm <- psm + tcrossprod(Z_g)
+    }
+    psm <- psm / n_post
+    diag(psm) <- 1.0
+    utils::write.table(psm, file = cfg$psm_out, row.names = FALSE, col.names = FALSE, sep = ",")
+  }
+  if (!is.null(cfg$alpha_draws_out) && nzchar(cfg$alpha_draws_out)) {
+    a_post <- as.numeric(a[post])
+    if (length(a_post) > 2000L) {
+      keep_idx <- unique(round(seq(1L, length(a_post), length.out = 2000L)))
+      a_post <- a_post[keep_idx]
+    }
+    writeLines(sprintf("%.10g", a_post), con = cfg$alpha_draws_out)
   }
 
   out_payload <- list(

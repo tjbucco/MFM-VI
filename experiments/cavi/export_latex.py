@@ -76,8 +76,8 @@ METHOD_SPECS = {
         bar_style="draw=orange!90!black, fill=orange!45",
     ),
     "FMELBO": dict(
-        legend=r"FM-ELBO",
-        table_label=r"FM-ELBO",
+        legend=r"FM-ELBO-Dyn",
+        table_label=r"FM-ELBO-Dyn",
         line_style="solid, mark=diamond, mark size=1.6pt, violet!85!black, line width=0.7pt, mark options={solid}",
         pmf_style="solid, mark=none, violet!85!black, line width=0.8pt",
         bar_style="draw=violet!85!black, fill=violet!40",

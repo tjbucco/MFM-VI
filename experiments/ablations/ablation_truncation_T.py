@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Ablation B: Truncation ceiling T scaling on Pendigits (MFM-SVI vs DP-SVI vs SFM01-SVI, with optional untied/separate-Dirichlet MFM-SVI and FM-ELBO)."""
+"""Ablation B: Truncation ceiling T scaling on Pendigits (MFM-SVI vs DP-SVI vs SFM01-SVI, with optional untied/separate-Dirichlet MFM-SVI and FM-ELBO-Dyn)."""
 from __future__ import annotations
 
 import os
@@ -24,7 +24,7 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import adjusted_mutual_info_score, adjusted_rand_score
 
 from dynmfm_vi.baselines import DPMixtureSVI_GaussianIndep, FiniteMixtureSVI_GaussianIndep
-from dynmfm_vi.mfm import SVI_MFM_GaussianIndep
+from dynmfm_vi.mfm import FixedDynSVI_GaussianIndep, SVI_MFM_GaussianIndep
 from dynmfm_vi.tied_mfm import TiedMFM_GaussianIndep
 from experiments.common import OUTPUTS_DIR, kplus, load_pendigits, write_dat_and_csv
 from experiments.svi.export_latex import LATEX_PREAMBLE
@@ -57,7 +57,7 @@ METHOD_PLOT_SPECS = {
     "FMELBO": dict(
         style="solid, mark=diamond*, mark size=1.6pt, violet!85!black, line width=0.8pt, mark options={solid}",
         label="plot:fmelbo",
-        legend=r"FM-ELBO-SVI",
+        legend=r"FM-ELBO-Dyn-SVI",
     ),
 }
 
@@ -146,10 +146,10 @@ def _one_seed_all_T(args_tuple):
         fm_eval = []
         for k in range(1, max_T + 1):
             mt0 = time.perf_counter()
-            mk = FiniteMixtureSVI_GaussianIndep(
-                Xp, T=k, alpha0=1.0 * k, **common
-            ).fit(**fit_kw)
-            L_k, _ = mk.elbo(None)
+            mk = FixedDynSVI_GaussianIndep(
+                Xp, T=k, a0=a0, b0=b0, **common
+            ).fit(**fit_kw, qk_warmup=0, sort_until=0)
+            L_k, _ = mk.compute_elbo(None)
             dt_k = time.perf_counter() - mt0
             fm_elbos[k - 1] = float(L_k)
             fm_times[k - 1] = float(dt_k)
@@ -397,7 +397,7 @@ def main():
         "--with-fmelbo",
         dest="include_fmelbo",
         action="store_true",
-        help="include FM-ELBO (k=1..T sweep with BNB prior + ELBO selection)",
+        help="include FM-ELBO-Dyn (k=1..T dynamic finite mixture sweep with BNB prior + ELBO selection)",
     )
     ap.add_argument(
         "--include-untied",
@@ -410,7 +410,7 @@ def main():
     ap.add_argument(
         "--include-all",
         action="store_true",
-        help="include both FM-ELBO and untied/separate-Dirichlet MFM-SVI",
+        help="include both FM-ELBO-Dyn and untied/separate-Dirichlet MFM-SVI",
     )
     ap.add_argument(
         "--keep-r-tol",

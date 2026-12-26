@@ -1,0 +1,58 @@
+\documentclass[varwidth]{standalone}
+\usepackage{amsmath,amsfonts,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+\usepackage{array}
+\usepackage[caption=false,font=normalsize,labelfont=sf,textfont=sf]{subfig}
+\usepackage{textcomp}
+\usepackage{enumitem}
+\usepackage{stfloats}
+\usepackage{url}
+\usepackage{verbatim}
+\usepackage{cite}
+\usepackage{graphicx}
+\newcommand{\indep}{\rotatebox[origin=c]{90}{$\models$}}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{pdfpages}
+\usepackage{tikz}
+\usetikzlibrary{shadows}
+\usetikzlibrary{intersections}
+\usetikzlibrary{shapes}
+\usetikzlibrary{patterns}
+\usetikzlibrary{arrows}
+\usetikzlibrary{calc,patterns,angles,quotes}
+\IfFileExists{macro_preamble.tex}{\input{macro_preamble.tex}}{}
+\newcommand{\ist}{\hspace*{.3mm}}
+
+\begin{document}
+\scalebox{1}{
+\begin{tikzpicture}
+	\begin{axis}[
+		ymin = 0,
+		ymax = 1.05,
+		height = 5.9cm,
+		width = 8.3cm,
+		xmin = 1,
+		xmax = 20,
+		xtick = {2, 4, 6, 8, 10, 12, 14, 16, 18, 20},
+		legend cell align={left},
+		xlabel={\normalsize Number of occupied clusters $K_+$},
+		ylabel style={yshift=-0.25cm},
+		ylabel={\normalsize Mean posterior $q(K_+)$},
+		legend style={at={(0.98,0.97)}, legend columns=1, anchor=north east, align=left},
+		]
+		\addplot [solid, mark=none, red, line width=1.1pt] table [x=k, y expr=\thisrow{MFM_untied}] {Data/thyroid_kplus_pmf.dat};
+		\addplot [dashed, mark=none, teal!85!black, line width=1.0pt] table [x=k, y expr=\thisrow{MFM_tied}] {Data/thyroid_kplus_pmf.dat};
+		\addplot [dotted, black, line width=0.8pt, forget plot] coordinates {(3, 0) (3, 1.05)};
+		\node[anchor=south west, font=\footnotesize] at (axis cs:3.20,0.91) {$K_{\mathrm{true}}=3$};
+		\legend{
+			\footnotesize \textcolor{red}{\textbf{MFM-CAVI}},
+			\footnotesize \textcolor{teal!85!black}{\textbf{sMFM-CAVI}},
+		};
+	\end{axis}
+\end{tikzpicture}
+}
+\end{document}

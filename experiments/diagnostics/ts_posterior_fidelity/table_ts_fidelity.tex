@@ -1,0 +1,21 @@
+\begin{table}[h!]
+\centering
+\caption{Quantitative posterior fidelity of \textsc{MFM-CAVI} and \textsc{sMFM-CAVI} relative to the reference R telescoping sampler (\textsc{TS}) across 5 trials ($15{,}000$ sweeps, $20\%$ burn-in, $K_{\max}=100$).}
+\label{tab:app_ts_fidelity}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{llccccccc}
+\toprule
+Benchmark & Method & $\mathrm{TV}(K)$ & $\mathrm{TV}(K_+)$ & $\alpha_\eta$ (VI mean $\pm$ SD) & $\alpha_\eta$ (TS mean $\pm$ SD) & $W_1(\alpha_\eta)$ & PSM MAE & PSM Rel.\ Frob. \\
+\midrule
+\textsc{Fear} & MFM-CAVI & $0.650 \pm 0.050$ & $0.600 \pm 0.056$ & $5.01 \pm 3.54$ & $6.95 \pm 52.11$ & $4.30$ & $0.1192$ & $0.3008$ \\
+ & sMFM-CAVI & $0.650 \pm 0.050$ & $0.600 \pm 0.055$ & $5.01 \pm 3.54$ & $6.95 \pm 52.11$ & $4.27$ & $0.1192$ & $0.3007$ \\
+\midrule
+\textsc{Hetero8} & MFM-CAVI & $0.225 \pm 0.366$ & $0.202 \pm 0.397$ & $15.27 \pm 5.40$ & $14.56 \pm 6.53$ & $1.51$ & $0.0121$ & $0.1271$ \\
+ & sMFM-CAVI & $0.225 \pm 0.366$ & $0.202 \pm 0.397$ & $15.27 \pm 5.40$ & $14.56 \pm 6.53$ & $1.49$ & $0.0121$ & $0.1271$ \\
+\midrule
+\textsc{Thyroid} & MFM-CAVI & $0.119 \pm 0.003$ & $0.000 \pm 0.000$ & $3.66 \pm 2.11$ & $3.53 \pm 2.56$ & $0.39$ & $0.0093$ & $0.0460$ \\
+ & sMFM-CAVI & $0.119 \pm 0.003$ & $0.000 \pm 0.000$ & $3.66 \pm 2.11$ & $3.53 \pm 2.56$ & $0.38$ & $0.0093$ & $0.0460$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}

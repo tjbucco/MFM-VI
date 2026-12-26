@@ -113,9 +113,9 @@ class _SeparateAblationPriorMixin:
             self.alpha_bar = ab0
             self._update_q_alpha_eta()
 
-    def _reorder_atoms(self):
+    def _reorder_atoms(self, *args, **kwargs):
         if self.prior_type == "dynamic":
-            return super()._reorder_atoms()
+            return super()._reorder_atoms(*args, **kwargs)
         order = np.argsort(-self.mixture_weights(), kind="stable")
         if np.array_equal(order, np.arange(self.T)):
             return None
@@ -130,10 +130,11 @@ class _SeparateAblationPriorMixin:
         self._cavi_cache = None
         return E_sorted
 
-    def _cavi_iteration(self, damping=1.0, update_qK=True, qk_temp=1.0, do_sort=None):
+    def _cavi_iteration(self, damping=1.0, update_qK=True, qk_temp=1.0, do_sort=None, elbo_gated_sort=False):
         if self.prior_type == "dynamic":
             return super()._cavi_iteration(
-                damping=damping, update_qK=update_qK, qk_temp=qk_temp, do_sort=do_sort
+                damping=damping, update_qK=update_qK, qk_temp=qk_temp,
+                do_sort=do_sort, elbo_gated_sort=elbo_gated_sort,
             )
         damping = float(damping)
         if not (0.0 < damping <= 1.0):
